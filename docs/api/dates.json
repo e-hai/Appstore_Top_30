@@ -2123,6 +2123,32 @@
       "countries": 39,
       "snapshots": 10934,
       "entries": 283252
+    },
+    {
+      "date": "2026-12-03",
+      "stores": {
+        "app_store": {
+          "countries": 39,
+          "snapshots": 5382,
+          "entries": 143449
+        }
+      },
+      "countries": 39,
+      "snapshots": 5382,
+      "entries": 143449
+    },
+    {
+      "date": "2026-12-04",
+      "stores": {
+        "play": {
+          "countries": 39,
+          "snapshots": 5575,
+          "entries": 139682
+        }
+      },
+      "countries": 39,
+      "snapshots": 5575,
+      "entries": 139682
     }
   ]
 }

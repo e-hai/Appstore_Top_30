@@ -46,12 +46,13 @@ class AnalyzeTest(unittest.TestCase):
         curr_rows = [_row(1, 3), _row(2, 1), _row(3, 4), _row(5, 5)]
         changes = {c["app_id"]: c for c in analyze.compare_rankings(prev_rows, curr_rows)}
 
-        self.assertEqual(changes[1]["status"], "down")
-        self.assertEqual(changes[1]["rank_change"], -2)
-        self.assertEqual(changes[2]["status"], "up")
-        self.assertEqual(changes[2]["rank_change"], 1)
-        self.assertEqual(changes[4]["status"], "left")
-        self.assertEqual(changes[5]["status"], "new")
+        # app_id 在 JSON 里一律是字符串，测试按字符串取键
+        self.assertEqual(changes["1"]["status"], "down")
+        self.assertEqual(changes["1"]["rank_change"], -2)
+        self.assertEqual(changes["2"]["status"], "up")
+        self.assertEqual(changes["2"]["rank_change"], 1)
+        self.assertEqual(changes["4"]["status"], "left")
+        self.assertEqual(changes["5"]["status"], "new")
 
     def test_build_country_chart_summary(self):
         with tempfile.TemporaryDirectory() as tmp:

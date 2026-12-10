@@ -1,8 +1,7 @@
-name: daily-appstore-top30
+name: manual-backfill（手动补采）
 
+# 只用于按指定日期/商店补采历史数据。每日自动链路见 daily_update.yml。
 on:
-  schedule:
-    - cron: "7 */3 * * *"
   workflow_dispatch:
     inputs:
       date:
@@ -23,9 +22,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "rankings-state"
+  cancel-in-progress: false
+
 jobs:
   collect:
     runs-on: ubuntu-latest
+    timeout-minutes: 355
     env:
       SNAP_DATE: ${{ inputs.date }}
       STORES: ${{ inputs.stores }}
@@ -73,6 +77,11 @@ jobs:
         run: |
           if [ -z "$R2_BUCKET" ]; then
             echo "R2 not configured, skip download"
+            exit 0
+          fi
+          # 只有在 Google Drive 未提供数据库时才用 R2，避免覆盖更新的那份
+          if [ -s data/appstore_top30.db ]; then
+            echo "Database already restored from Google Drive, skip R2 copy"
             exit 0
           fi
           mkdir -p data

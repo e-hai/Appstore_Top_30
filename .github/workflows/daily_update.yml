@@ -1,9 +1,12 @@
-name: Daily App Store & 20 Casual Giants Auto Update and GitHub Pages Deploy
+name: Daily Collect, Export and Pages Deploy
+
+# 唯一的主流水线：恢复数据库 -> 采集 -> 导出静态 API -> 回写数据库 -> 发布 Pages。
+# 数据库（SQLite）以 Google Drive 为唯一真相源；docs/ 里的 JSON 只是发布产物。
 
 on:
   schedule:
-    # 每天 UTC 00:00 (北京时间上午 08:00) 自动触发
-    - cron: '0 0 * * *'
+    # 每天 UTC 02:15（北京时间 10:15），避开上游榜单更新时间
+    - cron: '15 2 * * *'
   push:
     branches:
       - main
@@ -11,7 +14,7 @@ on:
       - 'appstore_top30/**'
       - 'requirements.txt'
       - '.github/workflows/**'
-  workflow_dispatch: # 支持在 GitHub Actions 界面一键手动触发
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -19,23 +22,25 @@ permissions:
   id-token: write
 
 concurrency:
-  group: "pages"
+  # 与手动采集流水线共用，避免两个 run 同时读写 Google Drive 上的同一个库
+  group: "rankings-state"
   cancel-in-progress: false
 
 jobs:
-  daily-fetch-and-build:
+  collect-and-publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 355
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: 'pip'
@@ -44,23 +49,66 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          pip install pytest
+
+      - name: Install rclone
+        env:
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+        run: |
+          if [ -z "$RCLONE_CONFIG_B64" ]; then
+            echo "Google Drive not configured, running without database history"
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y rclone
+
+      - name: Restore database from Google Drive
+        env:
+          RCLONE_CONFIG: ${{ runner.temp }}/rclone.conf
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+        run: |
+          if [ -z "$RCLONE_CONFIG_B64" ]; then
+            echo "Skipping restore (no credentials)"
+            exit 0
+          fi
+          echo "$RCLONE_CONFIG_B64" | base64 -d > "$RCLONE_CONFIG"
+          chmod 600 "$RCLONE_CONFIG"
+          bash scripts/restore_gdrive.sh
+
+      - name: Run tests
+        run: python -m pytest -q
 
       - name: Run daily data pipeline & generate static GitHub Pages
         run: |
           chmod +x ./run_daily.sh
           ./run_daily.sh
 
-      - name: Commit and push updated docs and database
+      - name: Backup database to Google Drive
+        # 回写放在发布之前，且失败不阻断发布（数据仍在 docs/ 里）
+        if: always()
+        continue-on-error: true
+        env:
+          RCLONE_CONFIG: ${{ runner.temp }}/rclone.conf
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+        run: |
+          if [ -z "$RCLONE_CONFIG_B64" ]; then
+            echo "Skipping backup (no credentials)"
+            exit 0
+          fi
+          bash scripts/backup_gdrive.sh
+
+      - name: Commit and push published snapshots
         run: |
           git config --global user.name 'github-actions[bot]'
           git config --global user.email 'github-actions[bot]@users.noreply.github.com'
-          git add data/appstore_top30.db docs logs/daily.log || true
+          git add docs || true
           if git diff --staged --quiet; then
-            echo "No data changes to commit."
-          else
-            git commit -m "chore(data): Auto-update daily rankings, 20 casual giants & static docs [skip ci]"
-            git push origin main
+            echo "No published changes to commit."
+            exit 0
           fi
+          git commit -m "chore(data): publish daily rankings [skip ci]"
+          git pull --rebase --autostash origin main || true
+          git push origin main
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

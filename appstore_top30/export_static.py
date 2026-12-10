@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import urllib.parse
@@ -11,6 +12,171 @@ from pathlib import Path
 from . import analyze, category_intel, config, db
 
 LOGGER = logging.getLogger(__name__)
+
+# Matching: {store}_{country}_{chart}[_{genre}]_{date}.json
+RANK_FILE_RE = re.compile(
+    r"^(?P<store>app_store|play)_(?P<country>[a-z]{2})_"
+    r"(?P<chart>free|paid|grossing)(?:_(?P<genre>[A-Za-z0-9]+))?_"
+    r"(?P<date>\d{4}-\d{2}-\d{2})\.json$"
+)
+
+# How many observed days feed avg_rank / std_dev / sharpe_ratio.
+QUANT_WINDOW = 30
+
+
+def build_export_index(rankings_dir: Path) -> dict[str, dict[str, list[Path]]]:
+    """Index already-exported ranking files by store and date.
+
+    The published JSON files are the canonical state of what the site showed on
+    a given day, so the day-over-day comparison must be able to read them even
+    when the local database has no earlier snapshot (CI always starts empty).
+    """
+    index: dict[str, dict[str, list[Path]]] = {"app_store": {}, "play": {}}
+    if not rankings_dir.is_dir():
+        return index
+    for path in rankings_dir.glob("*.json"):
+        match = RANK_FILE_RE.match(path.name)
+        if not match:
+            continue
+        index.setdefault(match.group("store"), {}).setdefault(
+            match.group("date"), []
+        ).append(path)
+    return index
+
+
+def find_previous_export_date(
+    index: dict[str, dict[str, list[Path]]], store: str, date: str
+) -> str | None:
+    """Return the newest exported date strictly before `date`."""
+    earlier = [d for d in index.get(store, {}) if d < date]
+    return max(earlier) if earlier else None
+
+
+def load_exported_day(
+    index: dict[str, dict[str, list[Path]]], store: str, date: str
+) -> dict[tuple[str, str, str], list[dict]]:
+    """Rebuild the same (country, chart, genre) -> rows map from published JSON."""
+    grouped: dict[tuple[str, str, str], list[dict]] = {}
+    default_genre = "all" if store == "play" else "36"
+    for path in sorted(index.get(store, {}).get(date, [])):
+        match = RANK_FILE_RE.match(path.name)
+        if not match:
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            LOGGER.warning("could not read published snapshot %s: %s", path, exc)
+            continue
+        rows = []
+        for row in payload.get("rows", []):
+            if row.get("curr_rank") is None:
+                continue
+            rows.append(
+                {
+                    "rank_no": row["curr_rank"],
+                    "app_id": str(row.get("app_id")),
+                    "name": row.get("name"),
+                    "developer": row.get("developer"),
+                    "icon_url": row.get("icon_url"),
+                    "genre_id": str(row.get("genre_id")),
+                    "genre_name": row.get("genre_name"),
+                    "price_amount": row.get("price_amount"),
+                    "currency": row.get("price_currency"),
+                    "rating": row.get("rating"),
+                    "rating_count": row.get("rating_count"),
+                }
+            )
+        if not rows:
+            continue
+        genre_key = match.group("genre")
+        if genre_key is None:
+            grouped[(match.group("country"), match.group("chart"), "_overall")] = rows
+            if str(rows[0].get("genre_id")) == default_genre:
+                grouped[(match.group("country"), match.group("chart"), default_genre)] = rows
+        else:
+            grouped[(match.group("country"), match.group("chart"), genre_key)] = rows
+    return grouped
+
+
+def load_rank_series(
+    conn: sqlite3.Connection,
+    store: str,
+    country: str,
+    chart_type: str,
+    genre_id: str,
+    until_date: str,
+    window: int = 30,
+) -> dict[str, list[int]]:
+    """Return real rank history per app for one chart, newest `window` points."""
+    if store == "play":
+        sql = """
+            SELECT r.package_name AS app_id, s.date AS date, r.rank_no AS rank_no
+            FROM play_rankings r
+            JOIN play_snapshots s ON s.id = r.snapshot_id
+            WHERE s.country = ? AND s.chart_type = ? AND s.category_id = ? AND s.date <= ?
+            ORDER BY s.date
+        """
+    else:
+        sql = """
+            SELECT r.app_id AS app_id, s.date AS date, r.rank_no AS rank_no
+            FROM rankings r
+            JOIN snapshots s ON s.id = r.snapshot_id
+            WHERE s.country = ? AND s.chart_type = ? AND s.genre_id = ? AND s.date <= ?
+            ORDER BY s.date
+        """
+    series: dict[str, list[int]] = {}
+    try:
+        rows = conn.execute(sql, (country, chart_type, genre_id, until_date)).fetchall()
+    except sqlite3.Error as exc:
+        LOGGER.warning("rank series query failed (%s/%s/%s): %s", country, chart_type, genre_id, exc)
+        return series
+    for row in rows:
+        series.setdefault(str(row["app_id"]), []).append(int(row["rank_no"]))
+    return {app_id: ranks[-window:] for app_id, ranks in series.items()}
+
+
+def attach_quant_factors(
+    items: list[dict], series: dict[str, list[int]], window: int
+) -> None:
+    """Fill rank statistics from the real series; leave None when unknown.
+
+    Nothing is estimated: an app needs at least two observed days before any
+    statistic is published.
+    """
+    for item in items:
+        ranks = series.get(str(item.get("app_id")))
+        if not ranks or len(ranks) < 2:
+            item["avg_rank"] = None
+            item["std_dev"] = None
+            item["sharpe_ratio"] = None
+            item["quant_window_days"] = len(ranks) if ranks else 0
+            continue
+        n = len(ranks)
+        avg_rank = sum(ranks) / n
+        std_dev = (sum((r - avg_rank) ** 2 for r in ranks) / (n - 1)) ** 0.5
+        # Rank score: #1 -> TOP_N, last place -> 1. Morning-to-volatility ratio.
+        scores = [(config.TOP_N + 1) - r for r in ranks]
+        score_avg = sum(scores) / n
+        score_std = (sum((s - score_avg) ** 2 for s in scores) / (n - 1)) ** 0.5
+        item["avg_rank"] = round(avg_rank, 2)
+        item["std_dev"] = round(std_dev, 2)
+        item["sharpe_ratio"] = round(score_avg / score_std, 2) if score_std > 0 else None
+        item["quant_window_days"] = n
+        if item.get("status") != "new" and std_dev <= 0.8 and avg_rank <= 10:
+            item["quant_rating"] = "👑 稳健王者"
+            item["quant_rating_code"] = "titan"
+
+
+def build_quant_summary(items: list[dict], attribution: dict) -> dict:
+    """Volatility is the mean of the real per-app standard deviations."""
+    stds = [i["std_dev"] for i in items if i.get("std_dev") is not None]
+    return {
+        "avg_volatility": round(sum(stds) / len(stds), 2) if stds else None,
+        "volatility_sample": len(stds),
+        "spiking_count": len(attribution.get("rising_apps", [])),
+        "stable_count": len(attribution.get("stable_apps", [])),
+        "new_count": len(attribution.get("new_apps", [])),
+    }
 
 
 def generate_dates_json(
@@ -411,19 +577,17 @@ def fast_compare_rankings(prev_rows: list[dict], curr_rows: list[dict]) -> list[
                 else "up" if item["rank_change"] > 0
                 else "down"
             )
-        # Default quant indicators
-        item["avg_rank"] = float(item["curr_rank"])
-        item["std_dev"] = 0.5
-        item["sharpe_ratio"] = round(31.0 - item["curr_rank"], 2)
+        # Statistics are attached later from the real rank series; never faked here.
+        item["avg_rank"] = None
+        item["std_dev"] = None
+        item["sharpe_ratio"] = None
+        item["quant_window_days"] = 0
         if item["status"] == "new":
             item["quant_rating"] = "🆕 新晋黑马"
             item["quant_rating_code"] = "new"
         elif (item.get("rank_change") or 0) >= 2:
             item["quant_rating"] = "🚀 飙升黑马"
             item["quant_rating_code"] = "spiking"
-        elif item["curr_rank"] <= 5:
-            item["quant_rating"] = "👑 稳健王者"
-            item["quant_rating_code"] = "titan"
         else:
             item["quant_rating"] = "📊 流量平稳"
             item["quant_rating_code"] = "moderate"
@@ -457,10 +621,14 @@ def fast_compare_rankings(prev_rows: list[dict], curr_rows: list[dict]) -> list[
 
 def build_rich_attribution(items: list[dict], date: str, country_code: str, country_name: str, chart_type: str) -> dict:
     """Build concise, objective attribution data without simulated rules or commercial news."""
-    rising_sorted = sorted([i for i in items if (i.get("rank_change") or 0) > 0], key=lambda x: x["rank_change"], reverse=True)[:3]
-    falling_sorted = sorted([i for i in items if (i.get("rank_change") or 0) < 0], key=lambda x: x["rank_change"])[:3]
+    rising_all = [i for i in items if (i.get("rank_change") or 0) > 0]
+    falling_all = [i for i in items if (i.get("rank_change") or 0) < 0]
+    new_all = [i for i in items if i.get("status") == "new"]
+
+    rising_sorted = sorted(rising_all, key=lambda x: x["rank_change"], reverse=True)[:3]
+    falling_sorted = sorted(falling_all, key=lambda x: x["rank_change"])[:3]
     stable_sorted = sorted([i for i in items if i.get("curr_rank") and i["curr_rank"] <= 5], key=lambda x: x["curr_rank"])[:3]
-    new_sorted = [i for i in items if i.get("status") == "new"][:3]
+    new_sorted = new_all[:3]
 
     def enrich_app(a):
         return {
@@ -478,10 +646,14 @@ def build_rich_attribution(items: list[dict], date: str, country_code: str, coun
     new_apps = [enrich_app(a) for a in new_sorted]
 
     chart_zh = config.CHART_TYPES.get(chart_type, chart_type)
-    exec_summary = (
-        f"今日 {date} {country_name}{chart_zh}大盘：共监测到 {len(new_apps)} 款新晋上榜应用，"
-        f"{len(rising_apps)} 款应用排名大幅上升，头部维持稳定。"
-    )
+    if items and len(new_all) == len(items):
+        # Every row has no baseline: publish the snapshot, do not claim movement.
+        exec_summary = f"{date} {country_name}{chart_zh}：当日快照已收录，缺少可比前一日的数据，暂不计算排位变动。"
+    else:
+        exec_summary = (
+            f"{date} {country_name}{chart_zh}大盘：{len(new_all)} 款新晋上榜，"
+            f"{len(rising_all)} 款排名上升，{len(falling_all)} 款排名下滑。"
+        )
 
     return {
         "date": date,
@@ -566,11 +738,29 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0) -> No
             for store in ["app_store", "play"]:
                 cached_days[(date, store)] = load_all_rankings_for_date(conn, date, store)
 
+        # Day-over-day comparison prefers the newest published snapshot on disk
+        # (that is what visitors and crawlers last saw) and falls back to the
+        # database only when nothing has been published yet.
+        export_index = build_export_index(rankings_dir)
+        series_cache: dict[tuple[str, str, str, str], dict[str, list[int]]] = {}
+
         for date in recent_dates:
             for store in ["app_store", "play"]:
                 prev_date = db.get_previous_date(conn, date, store=store)
                 curr_day_map = cached_days.get((date, store), {})
-                prev_day_map = cached_days.get((prev_date, store), {}) if prev_date else {}
+
+                disk_prev_date = find_previous_export_date(export_index, store, date)
+                if disk_prev_date and (prev_date is None or disk_prev_date > prev_date):
+                    prev_date = disk_prev_date
+                    prev_day_map = load_exported_day(export_index, store, prev_date)
+                    LOGGER.info(
+                        "%s/%s: comparing against published snapshot %s", store, date, disk_prev_date
+                    )
+                else:
+                    # prev may fall outside the exported window; load it on demand.
+                    if prev_date and (prev_date, store) not in cached_days:
+                        cached_days[(prev_date, store)] = load_all_rankings_for_date(conn, prev_date, store)
+                    prev_day_map = cached_days.get((prev_date, store), {}) if prev_date else {}
 
                 summaries = []
                 for country_spec in config.iter_countries():
@@ -619,6 +809,14 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0) -> No
                                 changes = fast_compare_rankings(p_rows, c_rows)
                                 items = [c for c in changes if c.get("status") != "left"]
 
+                                default_genre = "all" if store == "play" else config.GENRE_ROOT_ID
+                                cache_key = (store, country_code, chart_type, default_genre)
+                                if cache_key not in series_cache:
+                                    series_cache[cache_key] = load_rank_series(
+                                        conn, store, country_code, chart_type, default_genre, date
+                                    )
+                                attach_quant_factors(items, series_cache[cache_key], QUANT_WINDOW)
+
                                 attribution = build_rich_attribution(items, date, country_code, country_name, chart_type)
 
                                 rankings_payload = {
@@ -629,12 +827,7 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0) -> No
                                     "chart": chart_type,
                                     "store": store,
                                     "rows": items,
-                                    "quant_summary": {
-                                        "avg_volatility": "1.20",
-                                        "spiking_count": len(attribution.get("rising_apps", [])),
-                                        "stable_count": len(attribution.get("stable_apps", [])),
-                                        "new_count": len(attribution.get("new_apps", [])),
-                                    },
+                                    "quant_summary": build_quant_summary(items, attribution),
                                     "market_attribution": attribution,
                                 }
                                 (rankings_dir / f"{store}_{country_code}_{chart_type}_{date}.json").write_text(
@@ -650,6 +843,13 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0) -> No
                                 g_changes = fast_compare_rankings(p_g_rows, g_rows)
                                 g_items = [c for c in g_changes if c.get("status") != "left"]
 
+                                g_cache_key = (store, country_code, chart_type, g_id)
+                                if g_cache_key not in series_cache:
+                                    series_cache[g_cache_key] = load_rank_series(
+                                        conn, store, country_code, chart_type, g_id, date
+                                    )
+                                attach_quant_factors(g_items, series_cache[g_cache_key], QUANT_WINDOW)
+
                                 g_attr = build_rich_attribution(g_items, date, country_code, country_name, chart_type)
 
                                 g_payload = {
@@ -661,12 +861,7 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0) -> No
                                     "store": store,
                                     "genre_id": g_id,
                                     "rows": g_items,
-                                    "quant_summary": {
-                                        "avg_volatility": "1.20",
-                                        "spiking_count": len(g_attr.get("rising_apps", [])),
-                                        "stable_count": len(g_attr.get("stable_apps", [])),
-                                        "new_count": len(g_attr.get("new_apps", [])),
-                                    },
+                                    "quant_summary": build_quant_summary(g_items, g_attr),
                                     "market_attribution": g_attr,
                                 }
                                 (rankings_dir / f"{store}_{country_code}_{chart_type}_{g_id}_{date}.json").write_text(

@@ -331,13 +331,21 @@ class Country:
     core: bool = True
 
 
-def iter_countries(core_only: bool = False) -> list[Country]:
+# 这些店面上游根本没有榜单（或长期 404），每天重试只会白烧 4 次超时。
+# 判定依据：2026-12-10 全量探测 145 国 iOS 总榜，以下 6 国拿不到任何数据。
+# 只作用于采集（skip_dead=True），导出照旧遍历全部国家，避免历史数据被裁掉。
+SKIP_STOREFRONTS = frozenset({"ht", "pr", "sd", "ws", "bd", "et"})
+
+
+def iter_countries(core_only: bool = False, skip_dead: bool = False) -> list[Country]:
     """Return configured countries, core markets first."""
     countries = []
     for region, spec in REGIONS.items():
         for code, name in spec["countries"]:
             core = code in CORE_COUNTRY_CODES
             if core_only and not core:
+                continue
+            if skip_dead and code in SKIP_STOREFRONTS:
                 continue
             countries.append(Country(code=code, name=name, region=region, core=core))
     return countries

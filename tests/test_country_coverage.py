@@ -62,3 +62,56 @@ class CoverageQueryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DeadStorefrontTest(unittest.TestCase):
+    def test_dead_storefronts_are_skipped_for_collection(self):
+        all_codes = [c.code for c in config.iter_countries()]
+        collected = {c.code for c in config.iter_countries(skip_dead=True)}
+        for code in config.SKIP_STOREFRONTS:
+            self.assertNotIn(code, collected)
+        self.assertEqual(len(all_codes), len(collected) + len(config.SKIP_STOREFRONTS))
+
+    def test_export_still_walks_every_country(self):
+        # 导出不能跳过死店面，否则它们的历史 JSON 会被裁掉
+        exported = {c.code for c in config.iter_countries()}
+        for code in config.SKIP_STOREFRONTS:
+            self.assertIn(code, exported)
+
+
+class MetadataBudgetTest(unittest.TestCase):
+    def test_metadata_sync_respects_cache_and_budget(self):
+        import appstore_top30.analyze as analyze
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "t.db"
+            db.init_db(path)
+            conn = db.connect(path)
+            calls = []
+            original = analyze.fetch_empirical_app_metadata
+
+            def fake_fetch(app_id, conn=None, force_fetch=False):
+                calls.append(app_id)
+                return {"has_empirical": True, "app_id": app_id, "version": "1.0", "seller_name": "S"}
+
+            analyze.fetch_empirical_app_metadata = fake_fetch
+            try:
+                with conn:
+                    for i in range(12):
+                        conn.execute(
+                            "INSERT INTO apps (app_id, name, first_seen) VALUES (?, ?, '2026-12-10')",
+                            (1000 + i, f"App{i}"),
+                        )
+                # 已经缓存过的 2 个不该再发请求
+                db.save_app_metadata(
+                    conn, {"app_id": "1000", "store": "app_store", "version": "2.0", "seller_name": "Cached"}
+                )
+                conn.commit()
+                served = analyze.sync_all_app_metadata(conn, budget=4, workers=2)
+                conn.close()
+            finally:
+                analyze.fetch_empirical_app_metadata = original
+
+            self.assertEqual(len(calls), 4)
+            self.assertNotIn("1000", calls)
+            self.assertEqual(served, 5)

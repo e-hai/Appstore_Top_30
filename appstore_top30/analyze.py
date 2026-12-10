@@ -385,16 +385,50 @@ def fetch_empirical_app_metadata(app_id: str, conn: sqlite3.Connection | None = 
     }
 
 
-def sync_all_app_metadata(conn: sqlite3.Connection) -> int:
-    """Fetch and persist empirical version metadata for all unique apps in SQLite DB."""
-    app_rows = conn.execute("SELECT DISTINCT app_id FROM apps").fetchall()
-    count = 0
-    for row in app_rows:
+def sync_all_app_metadata(
+    conn: sqlite3.Connection,
+    budget: int = 400,
+    workers: int = 6,
+) -> int:
+    """Fill missing version metadata for apps seen in rankings.
+
+    以前这里对 apps 表里每个 app 都强制走一次网络（force_fetch=True、串行、2 秒超时），
+    国家数扩到 145 之后 apps 表规模翻了几倍，单这一步就能吃掉几个小时并顶穿 job 上限。
+    现在：已有缓存直接跳过，每轮最多补 `budget` 个新 app，且并发抓取。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    rows = conn.execute("SELECT DISTINCT app_id FROM apps").fetchall()
+    cached = 0
+    pending: list[str] = []
+    for row in rows:
         app_id = str(row["app_id"])
-        meta = fetch_empirical_app_metadata(app_id, conn=conn, force_fetch=True)
-        if meta and meta.get("has_empirical"):
-            count += 1
-    return count
+        meta = db.get_app_metadata(conn, app_id)
+        if meta and meta.get("version") and meta.get("seller_name"):
+            cached += 1
+            continue
+        pending.append(app_id)
+
+    pending = pending[: max(0, budget)]
+    if not pending:
+        return cached
+
+    def _fetch(app_id: str) -> dict:
+        try:
+            return fetch_empirical_app_metadata(app_id, conn=None, force_fetch=True)
+        except Exception:  # noqa: BLE001 - 单个 app 失败不影响整体
+            return {}
+
+    saved = 0
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        for app_id, meta in zip(pending, pool.map(_fetch, pending)):
+            if not meta or not meta.get("has_empirical"):
+                continue
+            meta.setdefault("app_id", app_id)
+            db.save_app_metadata(conn, meta)
+            saved += 1
+    conn.commit()
+    return cached + saved
 
 
 def generate_market_attribution(

@@ -1,6 +1,6 @@
 # App Store & Google Play Top 30 全球榜单监控系统
 
-每日自动抓取 Apple App Store 与 Google Play 全球 145 个国家/地区的官方榜单 Top 30，并提供直观交互的数据看板与开放可用的标准化 JSON API。核心 39 国采集免费/付费/畅销三榜及全部细分品类，其余 106 个长尾市场采集总榜三榜。
+每日自动抓取 Apple App Store 与 Google Play 全球 145 个国家/地区的官方榜单 Top 30，并提供直观交互的数据看板与开放可用的标准化 JSON API。核心 39 国采集免费/付费/畅销三榜及全部细分品类，其余 106 个长尾市场采集总榜三榜（海地、波多黎各、苏丹、萨摩亚、孟加拉、埃塞俄比亚 6 个店面上游无榜单，采集时跳过，历史数据仍保留在导出里）。
 
 - 🌐 **在线数据看板**：[https://e-hai.github.io/Appstore_Top_30/](https://e-hai.github.io/Appstore_Top_30/)
 - 📖 **交互式 API 开发者文档 (Swagger)**：[https://e-hai.github.io/Appstore_Top_30/api-docs.html](https://e-hai.github.io/Appstore_Top_30/api-docs.html)

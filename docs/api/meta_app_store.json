@@ -39,6 +39,86 @@
         {
           "code": "pe",
           "name": "秘鲁"
+        },
+        {
+          "code": "ve",
+          "name": "委内瑞拉"
+        },
+        {
+          "code": "ec",
+          "name": "厄瓜多尔"
+        },
+        {
+          "code": "uy",
+          "name": "乌拉圭"
+        },
+        {
+          "code": "py",
+          "name": "巴拉圭"
+        },
+        {
+          "code": "bo",
+          "name": "玻利维亚"
+        },
+        {
+          "code": "cr",
+          "name": "哥斯达黎加"
+        },
+        {
+          "code": "pa",
+          "name": "巴拿马"
+        },
+        {
+          "code": "gt",
+          "name": "危地马拉"
+        },
+        {
+          "code": "hn",
+          "name": "洪都拉斯"
+        },
+        {
+          "code": "sv",
+          "name": "萨尔瓦多"
+        },
+        {
+          "code": "ni",
+          "name": "尼加拉瓜"
+        },
+        {
+          "code": "do",
+          "name": "多米尼加"
+        },
+        {
+          "code": "jm",
+          "name": "牙买加"
+        },
+        {
+          "code": "tt",
+          "name": "特立尼达和多巴哥"
+        },
+        {
+          "code": "bs",
+          "name": "巴哈马"
+        },
+        {
+          "code": "bb",
+          "name": "巴巴多斯"
+        },
+        {
+          "code": "bz",
+          "name": "伯利兹"
+        },
+        {
+          "code": "gy",
+          "name": "圭亚那"
+        },
+        {
+          "code": "ht",
+          "name": "海地"
+        },
+        {
+          "code": "pr",
+          "name": "波多黎各"
         }
       ]
     },
@@ -64,6 +144,158 @@
         {
           "code": "es",
           "name": "西班牙"
+        },
+        {
+          "code": "at",
+          "name": "奥地利"
+        },
+        {
+          "code": "be",
+          "name": "比利时"
+        },
+        {
+          "code": "ch",
+          "name": "瑞士"
+        },
+        {
+          "code": "nl",
+          "name": "荷兰"
+        },
+        {
+          "code": "se",
+          "name": "瑞典"
+        },
+        {
+          "code": "no",
+          "name": "挪威"
+        },
+        {
+          "code": "dk",
+          "name": "丹麦"
+        },
+        {
+          "code": "fi",
+          "name": "芬兰"
+        },
+        {
+          "code": "ie",
+          "name": "爱尔兰"
+        },
+        {
+          "code": "pl",
+          "name": "波兰"
+        },
+        {
+          "code": "pt",
+          "name": "葡萄牙"
+        },
+        {
+          "code": "gr",
+          "name": "希腊"
+        },
+        {
+          "code": "cz",
+          "name": "捷克"
+        },
+        {
+          "code": "hu",
+          "name": "匈牙利"
+        },
+        {
+          "code": "ro",
+          "name": "罗马尼亚"
+        },
+        {
+          "code": "bg",
+          "name": "保加利亚"
+        },
+        {
+          "code": "hr",
+          "name": "克罗地亚"
+        },
+        {
+          "code": "si",
+          "name": "斯洛文尼亚"
+        },
+        {
+          "code": "sk",
+          "name": "斯洛伐克"
+        },
+        {
+          "code": "rs",
+          "name": "塞尔维亚"
+        },
+        {
+          "code": "ua",
+          "name": "乌克兰"
+        },
+        {
+          "code": "lt",
+          "name": "立陶宛"
+        },
+        {
+          "code": "lv",
+          "name": "拉脱维亚"
+        },
+        {
+          "code": "ee",
+          "name": "爱沙尼亚"
+        },
+        {
+          "code": "is",
+          "name": "冰岛"
+        },
+        {
+          "code": "lu",
+          "name": "卢森堡"
+        },
+        {
+          "code": "cy",
+          "name": "塞浦路斯"
+        },
+        {
+          "code": "mt",
+          "name": "马耳他"
+        },
+        {
+          "code": "by",
+          "name": "白俄罗斯"
+        },
+        {
+          "code": "md",
+          "name": "摩尔多瓦"
+        },
+        {
+          "code": "al",
+          "name": "阿尔巴尼亚"
+        },
+        {
+          "code": "mk",
+          "name": "北马其顿"
+        },
+        {
+          "code": "ba",
+          "name": "波黑"
+        },
+        {
+          "code": "me",
+          "name": "黑山"
+        },
+        {
+          "code": "ge",
+          "name": "格鲁吉亚"
+        },
+        {
+          "code": "am",
+          "name": "亚美尼亚"
+        },
+        {
+          "code": "az",
+          "name": "阿塞拜疆"
+        },
+        {
+          "code": "ru",
+          "name": "俄罗斯"
         }
       ]
     },
@@ -93,6 +325,54 @@
         {
           "code": "ma",
           "name": "摩洛哥"
+        },
+        {
+          "code": "kw",
+          "name": "科威特"
+        },
+        {
+          "code": "qa",
+          "name": "卡塔尔"
+        },
+        {
+          "code": "bh",
+          "name": "巴林"
+        },
+        {
+          "code": "om",
+          "name": "阿曼"
+        },
+        {
+          "code": "jo",
+          "name": "约旦"
+        },
+        {
+          "code": "lb",
+          "name": "黎巴嫩"
+        },
+        {
+          "code": "iq",
+          "name": "伊拉克"
+        },
+        {
+          "code": "dz",
+          "name": "阿尔及利亚"
+        },
+        {
+          "code": "tn",
+          "name": "突尼斯"
+        },
+        {
+          "code": "ly",
+          "name": "利比亚"
+        },
+        {
+          "code": "sd",
+          "name": "苏丹"
+        },
+        {
+          "code": "ye",
+          "name": "也门"
         }
       ]
     },
@@ -118,6 +398,14 @@
         {
           "code": "mo",
           "name": "澳门"
+        },
+        {
+          "code": "cn",
+          "name": "中国大陆"
+        },
+        {
+          "code": "mn",
+          "name": "蒙古"
         }
       ]
     },
@@ -147,6 +435,22 @@
         {
           "code": "ph",
           "name": "菲律宾"
+        },
+        {
+          "code": "kh",
+          "name": "柬埔寨"
+        },
+        {
+          "code": "la",
+          "name": "老挝"
+        },
+        {
+          "code": "mm",
+          "name": "缅甸"
+        },
+        {
+          "code": "bn",
+          "name": "文莱"
         }
       ]
     },
@@ -160,6 +464,30 @@
         {
           "code": "nz",
           "name": "新西兰"
+        },
+        {
+          "code": "fj",
+          "name": "斐济"
+        },
+        {
+          "code": "pg",
+          "name": "巴布亚新几内亚"
+        },
+        {
+          "code": "sb",
+          "name": "所罗门群岛"
+        },
+        {
+          "code": "vu",
+          "name": "瓦努阿图"
+        },
+        {
+          "code": "ws",
+          "name": "萨摩亚"
+        },
+        {
+          "code": "to",
+          "name": "汤加"
         }
       ]
     },
@@ -181,6 +509,22 @@
         {
           "code": "lk",
           "name": "斯里兰卡"
+        },
+        {
+          "code": "np",
+          "name": "尼泊尔"
+        },
+        {
+          "code": "mv",
+          "name": "马尔代夫"
+        },
+        {
+          "code": "bt",
+          "name": "不丹"
+        },
+        {
+          "code": "af",
+          "name": "阿富汗"
         }
       ]
     },
@@ -198,6 +542,91 @@
         {
           "code": "ke",
           "name": "肯尼亚"
+        },
+        {
+          "code": "tz",
+          "name": "坦桑尼亚"
+        },
+        {
+          "code": "ug",
+          "name": "乌干达"
+        },
+        {
+          "code": "gh",
+          "name": "加纳"
+        },
+        {
+          "code": "ci",
+          "name": "科特迪瓦"
+        },
+        {
+          "code": "cm",
+          "name": "喀麦隆"
+        },
+        {
+          "code": "sn",
+          "name": "塞内加尔"
+        },
+        {
+          "code": "zm",
+          "name": "赞比亚"
+        },
+        {
+          "code": "zw",
+          "name": "津巴布韦"
+        },
+        {
+          "code": "mz",
+          "name": "莫桑比克"
+        },
+        {
+          "code": "ao",
+          "name": "安哥拉"
+        },
+        {
+          "code": "bw",
+          "name": "博茨瓦纳"
+        },
+        {
+          "code": "na",
+          "name": "纳米比亚"
+        },
+        {
+          "code": "mu",
+          "name": "毛里求斯"
+        },
+        {
+          "code": "mg",
+          "name": "马达加斯加"
+        },
+        {
+          "code": "rw",
+          "name": "卢旺达"
+        },
+        {
+          "code": "et",
+          "name": "埃塞俄比亚"
+        }
+      ]
+    },
+    "central_asia": {
+      "name": "中亚区",
+      "countries": [
+        {
+          "code": "kz",
+          "name": "哈萨克斯坦"
+        },
+        {
+          "code": "uz",
+          "name": "乌兹别克斯坦"
+        },
+        {
+          "code": "kg",
+          "name": "吉尔吉斯斯坦"
+        },
+        {
+          "code": "tj",
+          "name": "塔吉克斯坦"
         }
       ]
     }
@@ -373,10 +802,6 @@
       "name": "购物"
     },
     {
-      "id": "6025",
-      "name": "贴纸"
-    },
-    {
       "id": "7006",
       "name": "赌场"
     },
@@ -387,10 +812,6 @@
     {
       "id": "6011",
       "name": "音乐"
-    },
-    {
-      "id": "7007",
-      "name": "骰子"
     }
   ],
   "app_genres": [

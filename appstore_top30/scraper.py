@@ -250,28 +250,30 @@ def fetch_day(
     countries = [c for c in config.iter_countries() if c.region in region_keys]
     conn = db.connect(db_path)
 
-    # 当天完整度判断：如果已抓取快照数达到预估完整阈值且未强制更新，则跳过
+    # 当天完整度判断：所有 国家×榜单 组合都已有快照（或达到 90%）且未强制更新，则跳过
     if not force:
-        existing_cnt = db.count_snapshots(conn, date, [c.code for c in countries], chart_keys)
-        threshold = len(countries) * len(chart_keys) * 30
-        if existing_cnt >= threshold and existing_cnt > 0:
+        expected = len(countries) * len(chart_keys)
+        covered = db.count_covered_country_charts(
+            conn, date, [c.code for c in countries], chart_keys, store="app_store"
+        )
+        if expected and covered >= expected * 0.9:
             LOGGER.info(
-                "App Store: date %s already complete (%s snapshots exist >= threshold %s). Skipping fetch.",
+                "App Store: date %s already complete (%s/%s country-chart pairs). Skipping fetch.",
                 date,
-                existing_cnt,
-                threshold,
+                covered,
+                expected,
             )
             conn.close()
             return {
                 "date": date,
                 "skipped": True,
-                "reason": f"already complete ({existing_cnt} snapshots)",
+                "reason": f"already complete ({covered}/{expected} country-chart pairs)",
                 "countries": len(countries),
-                "feeds_total": existing_cnt,
-                "feeds_ok": existing_cnt,
+                "feeds_total": covered,
+                "feeds_ok": covered,
                 "feeds_failed": [],
                 "entries_total": 0,
-                "saved_snapshots": existing_cnt,
+                "saved_snapshots": covered,
             }
 
     try:
@@ -293,14 +295,18 @@ def fetch_day(
     fetched_at = datetime.now().astimezone().isoformat(timespec="seconds")
 
     for country in countries:
-        try:
-            genre_map = fetch_genre_map(country.code)
-        except FetchError as exc:
-            LOGGER.warning("genre map failed for %s: %s", country.code, exc)
-            stats["feeds_failed"].append(f"{country.code}:genre-map:{exc}")
-            continue
-
-        genres = select_genres(genre_map)
+        if country.core:
+            try:
+                genre_map = fetch_genre_map(country.code)
+            except FetchError as exc:
+                LOGGER.warning("genre map failed for %s: %s", country.code, exc)
+                stats["feeds_failed"].append(f"{country.code}:genre-map:{exc}")
+                continue
+            genres = select_genres(genre_map)
+        else:
+            # Long-tail storefronts are collected at the overall level only:
+            # one genre map call per country would otherwise dominate the budget.
+            genres = [{"id": config.GENRE_ROOT_ID, "name": "总榜"}]
         tasks = [
             (country.code, chart_type, genre, top_n)
             for chart_type in chart_keys

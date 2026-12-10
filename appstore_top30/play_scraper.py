@@ -385,8 +385,11 @@ def fetch_chart(
     category: dict,
     top_n: int = config.TOP_N,
 ) -> list[dict]:
+    # 预热请求固定抓的是 free/all，只有当次请求恰为 free/all 时才能复用它返回的内嵌列表，
+    # 否则会把免费总榜当成别的榜单（付费榜/分类榜）写进库。
+    priming_chart = chart_type == "free" and category["id"] == "all"
     try:
-        app_list = _ensure_country_session(country)
+        app_list = _ensure_country_session(country) if priming_chart else []
     except FetchError:
         app_list = []
     if not app_list:
@@ -426,28 +429,30 @@ def fetch_day(
     countries = [c for c in config.iter_countries() if c.region in region_keys]
     conn = db.connect(db_path)
 
-    # 当天完整度判断：如果已抓取 Google Play 快照数达到预估完整阈值且未强制更新，则跳过
+    # 当天完整度判断：所有 国家×榜单 组合都已有快照（或达到 90%）且未强制更新，则跳过
     if not force:
-        existing_cnt = db.count_play_snapshots(conn, date, [c.code for c in countries], chart_keys)
-        threshold = len(countries) * len(chart_keys) * 30
-        if existing_cnt >= threshold and existing_cnt > 0:
+        expected = len(countries) * len(chart_keys)
+        covered = db.count_covered_country_charts(
+            conn, date, [c.code for c in countries], chart_keys, store="play"
+        )
+        if expected and covered >= expected * 0.9:
             LOGGER.info(
-                "Google Play: date %s already complete (%s snapshots exist >= threshold %s). Skipping fetch.",
+                "Google Play: date %s already complete (%s/%s country-chart pairs). Skipping fetch.",
                 date,
-                existing_cnt,
-                threshold,
+                covered,
+                expected,
             )
             conn.close()
             return {
                 "date": date,
                 "skipped": True,
-                "reason": f"already complete ({existing_cnt} snapshots)",
+                "reason": f"already complete ({covered}/{expected} country-chart pairs)",
                 "countries": len(countries),
-                "feeds_total": existing_cnt,
-                "feeds_ok": existing_cnt,
+                "feeds_total": covered,
+                "feeds_ok": covered,
                 "feeds_failed": [],
                 "entries_total": 0,
-                "saved_snapshots": existing_cnt,
+                "saved_snapshots": covered,
             }
 
     try:
@@ -470,10 +475,12 @@ def fetch_day(
     categories = select_play_categories()
 
     for country in countries:
+        # Long-tail storefronts are collected at the overall level only.
+        country_categories = categories if country.core else [{"id": "all", "name": "总榜"}]
         tasks = [
             (country.code, chart_type, category, top_n)
             for chart_type in chart_keys
-            for category in categories
+            for category in country_categories
         ]
         stats["feeds_total"] += len(tasks)
         snapshots: list[tuple[str, str, str, str, list[dict]]] = []

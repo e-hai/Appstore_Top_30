@@ -1,11 +1,11 @@
 # App Store & Google Play Top 30 全球榜单监控系统
 
-每日自动抓取 Apple App Store 与 Google Play 全球 39 国免费榜、付费榜、畅销榜 Top 30 官方榜单数据，并提供直观交互的数据看板与开放可用的标准化 JSON API。
+每日自动抓取 Apple App Store 与 Google Play 全球 145 个国家/地区的官方榜单 Top 30，并提供直观交互的数据看板与开放可用的标准化 JSON API。核心 39 国采集免费/付费/畅销三榜及全部细分品类，其余 106 个长尾市场采集总榜三榜。
 
 - 🌐 **在线数据看板**：[https://e-hai.github.io/Appstore_Top_30/](https://e-hai.github.io/Appstore_Top_30/)
 - 📖 **交互式 API 开发者文档 (Swagger)**：[https://e-hai.github.io/Appstore_Top_30/api-docs.html](https://e-hai.github.io/Appstore_Top_30/api-docs.html)
 - ⚙️ **OpenAPI 3.0 规范定义文件**：[https://e-hai.github.io/Appstore_Top_30/api/openapi.json](https://e-hai.github.io/Appstore_Top_30/api/openapi.json)
-- 🧭 **静态查询前端（RankBeacon）**：[https://rankbeacon.pages.dev/](https://rankbeacon.pages.dev/) —— 基于本仓库 API 的「市场 × 商店 × 榜单」静态页，39 国共 231 页，支持 Top 30 明细与 CSV 导出
+- 🧭 **静态查询前端（RankBeacon）**：[https://rankbeacon.pages.dev/](https://rankbeacon.pages.dev/) —— 基于本仓库 API 的「市场 × 商店 × 榜单」静态页，145 国共 861 页，支持 Top 30 明细与 CSV 导出
 
 > **数据说明**：榜单数据每日从 App Store / Google Play 各区域官方榜单页抓取一次，只保留 Top 30，用于趋势观察与研究参考，不构成上架、投放或投资建议。收录自 2026-08-04 起。站点对外只发布**最近 7 天**的逐日切片（保证 Pages 体积可控），更早的历史按月打包发布在 GitHub Releases 的 `archive-YYYY-MM` 归档中；如需二次发布，请注明来源。
 
@@ -49,9 +49,9 @@
 
 # 一、 面板功能 (Dashboard Features)
 
-### 1. 双平台与全球 39 国榜单监控
+### 1. 双平台与全球 145 国榜单监控
 - **双商店数据支持**：全面覆盖 **Apple App Store** 与 **Google Play Store** 官方数据源。
-- **全球 39 个主流国家/地区**：
+- **全球 145 个国家/地区（39 个核心市场 + 106 个长尾市场）**：
   - **北美区**：美国 (US)、加拿大 (CA)
   - **欧洲区**：英国 (GB)、德国 (DE)、法国 (FR)、意大利 (IT)、西班牙 (ES)
   - **东北亚区**：日本 (JP)、韩国 (KR)、中国香港 (HK)、中国台湾 (TW)、中国澳门 (MO)
@@ -61,6 +61,8 @@
   - **南亚区**：印度 (IN)、巴基斯坦 (PK)、孟加拉国 (BD)、斯里兰卡 (LK)
   - **大洋洲区**：澳大利亚 (AU)、新西兰 (NZ)
   - **非洲区**：南非 (ZA)、尼日利亚 (NG)、肯尼亚 (KE)
+  - **中亚区**：哈萨克斯坦 (KZ)、乌兹别克斯坦 (UZ) 等
+  - **长尾市场**：其余 106 个已开通 App Store / Google Play 的国家与地区（如波兰、希腊、捷克、秘鲁之外的拉美与非洲小市场等），只采集「总榜 × 免费/付费/畅销」三条榜单，不含细分品类，以保证单次任务在 GitHub 6 小时上限内完成。
 - **三大榜单类型**：畅销榜 (Top Grossing)、免费榜 (Top Free)、付费榜 (Top Paid)。
 - **品类维度切换**：支持总榜（Overall）与主要细分品类（如 iOS 游戏总榜 `6014`、Google Play 游戏总榜 `GAME` 及各子品类）。
 
@@ -122,12 +124,12 @@
     "dates": [
       {
         "date": "2026-10-30",
-        "countries": 39,
+        "countries": 145,
         "snapshots": 10980,
         "entries": 282932,
         "stores": {
-          "app_store": { "countries": 39, "snapshots": 5382, "entries": 143465 },
-          "play": { "countries": 39, "snapshots": 5598, "entries": 139467 }
+          "app_store": { "countries": 145, "snapshots": 5382, "entries": 143465 },
+          "play": { "countries": 145, "snapshots": 5598, "entries": 139467 }
         }
       }
     ]

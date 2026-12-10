@@ -1,0 +1,143 @@
+"""Additional App Store / Google Play storefronts.
+
+The original 39 markets stay "core": they keep the full category coverage.
+Every market listed here is collected at the overall (top-free / top-paid /
+top-grossing) level only, which is enough for country-level pages without
+multiplying the daily request budget by 40x.
+
+Codes are ISO-3166-1 alpha-2, the same identifiers Apple uses for storefronts
+and Google uses for the `gl` parameter.
+"""
+
+# Region key -> list of (storefront code, Chinese name).
+EXTRA_COUNTRIES = {
+    "europe": [
+        ("at", "奥地利"),
+        ("be", "比利时"),
+        ("ch", "瑞士"),
+        ("nl", "荷兰"),
+        ("se", "瑞典"),
+        ("no", "挪威"),
+        ("dk", "丹麦"),
+        ("fi", "芬兰"),
+        ("ie", "爱尔兰"),
+        ("pl", "波兰"),
+        ("pt", "葡萄牙"),
+        ("gr", "希腊"),
+        ("cz", "捷克"),
+        ("hu", "匈牙利"),
+        ("ro", "罗马尼亚"),
+        ("bg", "保加利亚"),
+        ("hr", "克罗地亚"),
+        ("si", "斯洛文尼亚"),
+        ("sk", "斯洛伐克"),
+        ("rs", "塞尔维亚"),
+        ("ua", "乌克兰"),
+        ("lt", "立陶宛"),
+        ("lv", "拉脱维亚"),
+        ("ee", "爱沙尼亚"),
+        ("is", "冰岛"),
+        ("lu", "卢森堡"),
+        ("cy", "塞浦路斯"),
+        ("mt", "马耳他"),
+        ("by", "白俄罗斯"),
+        ("md", "摩尔多瓦"),
+        ("al", "阿尔巴尼亚"),
+        ("mk", "北马其顿"),
+        ("ba", "波黑"),
+        ("me", "黑山"),
+        ("ge", "格鲁吉亚"),
+        ("am", "亚美尼亚"),
+        ("az", "阿塞拜疆"),
+        ("ru", "俄罗斯"),
+    ],
+    "latam": [
+        ("ve", "委内瑞拉"),
+        ("ec", "厄瓜多尔"),
+        ("uy", "乌拉圭"),
+        ("py", "巴拉圭"),
+        ("bo", "玻利维亚"),
+        ("cr", "哥斯达黎加"),
+        ("pa", "巴拿马"),
+        ("gt", "危地马拉"),
+        ("hn", "洪都拉斯"),
+        ("sv", "萨尔瓦多"),
+        ("ni", "尼加拉瓜"),
+        ("do", "多米尼加"),
+        ("jm", "牙买加"),
+        ("tt", "特立尼达和多巴哥"),
+        ("bs", "巴哈马"),
+        ("bb", "巴巴多斯"),
+        ("bz", "伯利兹"),
+        ("gy", "圭亚那"),
+        ("ht", "海地"),
+        ("pr", "波多黎各"),
+    ],
+    "mena": [
+        ("kw", "科威特"),
+        ("qa", "卡塔尔"),
+        ("bh", "巴林"),
+        ("om", "阿曼"),
+        ("jo", "约旦"),
+        ("lb", "黎巴嫩"),
+        ("iq", "伊拉克"),
+        ("dz", "阿尔及利亚"),
+        ("tn", "突尼斯"),
+        ("ly", "利比亚"),
+        ("sd", "苏丹"),
+        ("ye", "也门"),
+    ],
+    "africa": [
+        ("tz", "坦桑尼亚"),
+        ("ug", "乌干达"),
+        ("gh", "加纳"),
+        ("ci", "科特迪瓦"),
+        ("cm", "喀麦隆"),
+        ("sn", "塞内加尔"),
+        ("zm", "赞比亚"),
+        ("zw", "津巴布韦"),
+        ("mz", "莫桑比克"),
+        ("ao", "安哥拉"),
+        ("bw", "博茨瓦纳"),
+        ("na", "纳米比亚"),
+        ("mu", "毛里求斯"),
+        ("mg", "马达加斯加"),
+        ("rw", "卢旺达"),
+        ("et", "埃塞俄比亚"),
+    ],
+    "south_asia": [
+        ("np", "尼泊尔"),
+        ("mv", "马尔代夫"),
+        ("bt", "不丹"),
+        ("af", "阿富汗"),
+    ],
+    "asean": [
+        ("kh", "柬埔寨"),
+        ("la", "老挝"),
+        ("mm", "缅甸"),
+        ("bn", "文莱"),
+    ],
+    "east_asia": [
+        ("cn", "中国大陆"),
+        ("mn", "蒙古"),
+    ],
+    "oceania": [
+        ("fj", "斐济"),
+        ("pg", "巴布亚新几内亚"),
+        ("sb", "所罗门群岛"),
+        ("vu", "瓦努阿图"),
+        ("ws", "萨摩亚"),
+        ("to", "汤加"),
+    ],
+    "central_asia": [
+        ("kz", "哈萨克斯坦"),
+        ("uz", "乌兹别克斯坦"),
+        ("kg", "吉尔吉斯斯坦"),
+        ("tj", "塔吉克斯坦"),
+    ],
+}
+
+# Display names for region keys introduced by the extra list.
+REGION_NAMES = {
+    "central_asia": "中亚区",
+}

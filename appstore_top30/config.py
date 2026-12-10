@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+from .countries import EXTRA_COUNTRIES, REGION_NAMES
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
 REPORTS_DIR = PROJECT_ROOT / "reports"
@@ -107,6 +109,18 @@ REGIONS = {
         ],
     },
 }
+
+# Codes listed above keep full category coverage. Every other storefront added
+# below is collected at the overall (3 charts x 1 list) level only.
+CORE_COUNTRY_CODES = {code for _spec in REGIONS.values() for code, _name in _spec["countries"]}
+
+# Merge the long tail of storefronts so every consumer sees one country list.
+for _region_key, _extra in EXTRA_COUNTRIES.items():
+    _spec = REGIONS.setdefault(
+        _region_key, {"name": REGION_NAMES.get(_region_key, _region_key), "countries": []}
+    )
+    _known = {code for code, _name in _spec["countries"]}
+    _spec["countries"].extend([(c, n) for c, n in _extra if c not in _known])
 
 CHART_TYPES = {
     "free": "免费榜",
@@ -314,12 +328,25 @@ class Country:
     code: str
     name: str
     region: str
+    core: bool = True
 
 
-def iter_countries() -> list[Country]:
-    """Return all configured countries."""
+def iter_countries(core_only: bool = False) -> list[Country]:
+    """Return configured countries, core markets first."""
     countries = []
     for region, spec in REGIONS.items():
         for code, name in spec["countries"]:
-            countries.append(Country(code=code, name=name, region=region))
+            core = code in CORE_COUNTRY_CODES
+            if core_only and not core:
+                continue
+            countries.append(Country(code=code, name=name, region=region, core=core))
     return countries
+
+
+def country_name(code: str) -> str:
+    """Return the configured display name for a storefront code."""
+    for spec in REGIONS.values():
+        for c_code, c_name in spec["countries"]:
+            if c_code == code:
+                return c_name
+    return code.upper()

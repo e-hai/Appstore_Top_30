@@ -788,14 +788,16 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0, keep_
         for store in ["app_store", "play"]:
             store_dates = [d["date"] for d in dates_data["dates"] if store in d.get("stores", {})]
             latest_store_date = store_dates[-1] if store_dates else "2026-08-19"
-            for region_key, spec in config.REGIONS.items():
-                for country_code, country_name in spec["countries"]:
-                    cat_data = category_intel.analyze_category_trends(conn, latest_store_date, country=country_code, store=store)
-                    cat_path = api_dir / "category_trends"
-                    cat_path.mkdir(exist_ok=True)
-                    (cat_path / f"{store}_{country_code}.json").write_text(
-                        json.dumps(cat_data, ensure_ascii=False), encoding="utf-8"
-                    )
+            # Long-tail storefronts have no category data, so only core markets
+            # get a category_trends file (otherwise we publish 200 empty files).
+            for country_spec in config.iter_countries(core_only=True):
+                country_code = country_spec.code
+                cat_data = category_intel.analyze_category_trends(conn, latest_store_date, country=country_code, store=store)
+                cat_path = api_dir / "category_trends"
+                cat_path.mkdir(exist_ok=True)
+                (cat_path / f"{store}_{country_code}.json").write_text(
+                    json.dumps(cat_data, ensure_ascii=False), encoding="utf-8"
+                )
 
         # 6. Preload rankings per date into memory cache for lightning-fast JSON exports
         rankings_dir = api_dir / "rankings"

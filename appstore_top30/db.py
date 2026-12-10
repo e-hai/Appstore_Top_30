@@ -176,6 +176,32 @@ def count_snapshots(
     return int(row["cnt"]) if row else 0
 
 
+def count_covered_country_charts(
+    conn: sqlite3.Connection,
+    date: str,
+    countries: list[str],
+    charts: list[str],
+    store: str = "app_store",
+) -> int:
+    """Count distinct (country, chart) pairs that already have a snapshot."""
+    if not countries or not charts:
+        return 0
+    table = "snapshots" if store == "app_store" else "play_snapshots"
+    placeholders_countries = ",".join("?" for _ in countries)
+    placeholders_charts = ",".join("?" for _ in charts)
+    row = conn.execute(
+        f"""
+        SELECT COUNT(*) AS cnt FROM (
+            SELECT DISTINCT country, chart_type FROM {table}
+            WHERE date = ? AND country IN ({placeholders_countries})
+              AND chart_type IN ({placeholders_charts})
+        )
+        """,
+        (date, *countries, *charts),
+    ).fetchone()
+    return int(row["cnt"]) if row else 0
+
+
 def count_play_snapshots(
     conn: sqlite3.Connection,
     date: str,

@@ -421,12 +421,15 @@ def fetch_day(
     charts: list[str] | None = None,
     top_n: int = config.TOP_N,
     force: bool = False,
+    country_codes: set[str] | None = None,
 ) -> dict:
     """Fetch daily Google Play snapshots for configured regions/charts."""
     db.init_db(db_path)
     region_keys = regions or list(config.REGIONS.keys())
     chart_keys = charts or list(config.CHART_TYPES.keys())
     countries = [c for c in config.iter_countries() if c.region in region_keys]
+    if country_codes is not None:
+        countries = [c for c in countries if c.code in country_codes]
     conn = db.connect(db_path)
 
     # 当天完整度判断：所有 国家×榜单 组合都已有快照（或达到 90%）且未强制更新，则跳过

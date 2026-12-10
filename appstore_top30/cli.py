@@ -19,6 +19,17 @@ def _csv_list(value: str) -> list[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
 
 
+def _batch_countries(args) -> set[str] | None:
+    """Return the country codes this shard should collect, or None for all."""
+    batch = getattr(args, "batch", None)
+    if batch is None:
+        return None
+    shards = config.country_batches(getattr(args, "batches", 3))
+    if not 0 <= batch < len(shards):
+        raise SystemExit(f"--batch 超出范围：0..{len(shards) - 1}")
+    return shards[batch]
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="appstore-top30",
@@ -48,6 +59,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--top-n", type=int, default=config.TOP_N, help="Apps per chart (default 30)")
     run.add_argument("-f", "--force", action="store_true", help="Force re-fetch even if date is already complete")
     run.add_argument("--open", action="store_true", help="Open the HTML report in a browser")
+    run.add_argument("--batch", type=int, default=None, help="Only collect one shard of countries (0-based)")
+    run.add_argument("--batches", type=int, default=3, help="Total number of country shards (default 3)")
 
     play = sub.add_parser("play", help="Fetch Google Play daily snapshots")
     play.add_argument("-d", "--date", type=_parse_date, default=date_type.today().isoformat(), help="Snapshot date (YYYY-MM-DD)")
@@ -55,6 +68,8 @@ def build_parser() -> argparse.ArgumentParser:
     play.add_argument("--charts", type=_csv_list, default=list(config.CHART_TYPES.keys()), help="Comma-separated chart keys")
     play.add_argument("--top-n", type=int, default=config.TOP_N, help="Apps per chart (default 30)")
     play.add_argument("-f", "--force", action="store_true", help="Force re-fetch even if date is already complete")
+    play.add_argument("--batch", type=int, default=None, help="Only collect one shard of countries (0-based)")
+    play.add_argument("--batches", type=int, default=3, help="Total number of country shards (default 3)")
 
     dash = sub.add_parser("dashboard", help="Start the local interactive dashboard")
     dash.add_argument("--host", default="0.0.0.0", help="Bind host (default 0.0.0.0)")
@@ -101,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
             charts=args.charts,
             top_n=args.top_n,
             force=args.force,
+            country_codes=_batch_countries(args),
         )
         if stats.get("skipped"):
             LOGGER.info("fetch skipped for date %s: %s", args.date, stats.get("reason"))
@@ -133,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
             charts=args.charts,
             top_n=args.top_n,
             force=args.force,
+            country_codes=_batch_countries(args),
         )
         if stats.get("skipped"):
             LOGGER.info("google play fetch skipped for date %s: %s", args.date, stats.get("reason"))

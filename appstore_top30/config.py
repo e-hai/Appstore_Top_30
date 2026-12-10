@@ -351,6 +351,25 @@ def iter_countries(core_only: bool = False, skip_dead: bool = False) -> list[Cou
     return countries
 
 
+def country_batches(batches: int = 3, skip_dead: bool = True) -> list[set[str]]:
+    """Split the collection list into `batches` groups for parallel jobs.
+
+    核心国和长尾国的请求量差两个数量级，必须交错分发，否则会出现"一批全是核心国、
+    跑满 4 小时，另一批全是长尾国、10 分钟就完"的失衡。
+    """
+    if batches < 1:
+        raise ValueError("batches must be >= 1")
+    countries = iter_countries(skip_dead=skip_dead)
+    core = [c.code for c in countries if c.core]
+    tail = [c.code for c in countries if not c.core]
+    buckets: list[set[str]] = [set() for _ in range(batches)]
+    for index, code in enumerate(core):
+        buckets[index % batches].add(code)
+    for index, code in enumerate(tail):
+        buckets[index % batches].add(code)
+    return buckets
+
+
 def country_name(code: str) -> str:
     """Return the configured display name for a storefront code."""
     for spec in REGIONS.values():

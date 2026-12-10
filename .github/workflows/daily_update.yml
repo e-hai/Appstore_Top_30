@@ -1,7 +1,8 @@
 name: Daily Collect, Export and Pages Deploy
 
-# 唯一的主流水线：恢复数据库 -> 采集 -> 导出静态 API -> 回写数据库 -> 发布 Pages。
+# 唯一的主流水线：分片采集（并行）-> 合并进主库 -> 导出静态 API -> 发布 Pages -> 回写数据库。
 # 数据库（SQLite）以 Google Drive 为唯一真相源；docs/ 里的 JSON 只是发布产物。
+# 拆片的理由：145 个国家单 job 采不完（GitHub 单 job 硬上限 6 小时，2026-12-10 因此丢过一天）。
 
 on:
   schedule:
@@ -26,10 +27,62 @@ concurrency:
   group: "rankings-state"
   cancel-in-progress: false
 
+env:
+  BATCHES: 3
+
 jobs:
-  collect-and-publish:
+  collect-shard:
+    # 每个分片只采自己那一批国家，各自写独立的小库，最后倒成 JSONL 交给汇总 job 合并。
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        batch: [0, 1, 2]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+
+      - name: Resolve collection date
+        run: echo "COLLECT_DATE=$(date -u +%F)" >> "$GITHUB_ENV"
+
+      - name: Collect App Store shard
+        run: |
+          timeout 7200 python3 -m appstore_top30 --db "shard-${{ matrix.batch }}.db" run \
+            --batch ${{ matrix.batch }} --batches "$BATCHES" \
+            || echo "[warn] App Store 分片超时，带着已采部分继续"
+
+      - name: Collect Google Play shard
+        run: |
+          timeout 3600 python3 -m appstore_top30 --db "shard-${{ matrix.batch }}.db" play \
+            --batch ${{ matrix.batch }} --batches "$BATCHES" \
+            || echo "[warn] Play 分片超时，带着已采部分继续"
+
+      - name: Dump shard to JSONL
+        run: python3 scripts/dump_batch.py --db "shard-${{ matrix.batch }}.db" --date "$COLLECT_DATE" --out "shard-${{ matrix.batch }}.jsonl"
+
+      - name: Upload shard artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.batch }}
+          path: shard-${{ matrix.batch }}.jsonl
+          retention-days: 3
+
+  collect-and-publish:
+    needs: collect-shard
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -78,7 +131,20 @@ jobs:
       - name: Run tests
         run: python -m pytest -q
 
-      - name: Run daily data pipeline & generate static GitHub Pages
+      - name: Download shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: shard-*
+          path: shards
+
+      - name: Merge shards into main database
+        env:
+          DB: ${{ github.workspace }}/data/appstore_top30.db
+        run: python3 scripts/import_batch.py --db "$DB" shards/*/*.jsonl
+
+      - name: Fetch app metadata & export static GitHub Pages
+        env:
+          SKIP_COLLECT: '1'
         run: |
           chmod +x ./run_daily.sh
           ./run_daily.sh
@@ -110,7 +176,7 @@ jobs:
 
       - name: Backup database to Google Drive
         # 放在发布之后：回写是整条链路里最慢的一步（约 47 分钟），
-        # 万一超出 6 小时 job 上限被取消，对外数据也已经发出去了。
+        # 万一超出 job 上限被取消，对外数据也已经发出去了。
         if: always()
         continue-on-error: true
         env:

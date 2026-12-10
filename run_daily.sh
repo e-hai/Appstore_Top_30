@@ -8,10 +8,13 @@ mkdir -p logs
 # 也不能让整条 job 撞上 GitHub 的 6 小时硬上限——那样 docs 不提交、Pages 不更新，
 # 当天数据等于白采（2026-12-10 已经这样丢过一次）。
 # 预算：iOS 3h20m + Play 1h20m + 元数据 10m + 导出，留出提交与部署的余量。
-timeout 12000 python3 -m appstore_top30 run "$@" >> logs/daily.log 2>&1 \
-  || echo "[warn] iOS 采集未在 3h20m 内跑完，带着已采部分继续"
-timeout 4800 python3 -m appstore_top30 play "$@" >> logs/daily.log 2>&1 \
-  || echo "[warn] Play 采集未在 1h20m 内跑完，带着已采部分继续"
+# SKIP_COLLECT=1 时跳过采集（分片 job 已经采完并合并进主库），只补元数据并导出。
+if [[ "${SKIP_COLLECT:-0}" != "1" ]]; then
+  timeout 12000 python3 -m appstore_top30 run "$@" >> logs/daily.log 2>&1 \
+    || echo "[warn] iOS 采集未在 3h20m 内跑完，带着已采部分继续"
+  timeout 4800 python3 -m appstore_top30 play "$@" >> logs/daily.log 2>&1 \
+    || echo "[warn] Play 采集未在 1h20m 内跑完，带着已采部分继续"
+fi
 timeout 600 python3 -m appstore_top30 fetch-drivers "$@" >> logs/daily.log 2>&1 \
   || echo "[warn] 元数据补全未在 10 分钟内跑完，跳过"
 

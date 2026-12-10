@@ -7,7 +7,7 @@
 - ⚙️ **OpenAPI 3.0 规范定义文件**：[https://e-hai.github.io/Appstore_Top_30/api/openapi.json](https://e-hai.github.io/Appstore_Top_30/api/openapi.json)
 - 🧭 **静态查询前端（RankBeacon）**：[https://rankbeacon.pages.dev/](https://rankbeacon.pages.dev/) —— 基于本仓库 API 的「市场 × 商店 × 榜单」静态页，39 国共 231 页，支持 Top 30 明细与 CSV 导出
 
-> **数据说明**：榜单数据每日从 App Store / Google Play 各区域官方榜单页抓取一次，只保留 Top 30，用于趋势观察与研究参考，不构成上架、投放或投资建议。收录自 2026-08-04 起，按日期归档；如需二次发布，请注明来源。
+> **数据说明**：榜单数据每日从 App Store / Google Play 各区域官方榜单页抓取一次，只保留 Top 30，用于趋势观察与研究参考，不构成上架、投放或投资建议。收录自 2026-08-04 起。站点对外只发布**最近 7 天**的逐日切片（保证 Pages 体积可控），更早的历史按月打包发布在 GitHub Releases 的 `archive-YYYY-MM` 归档中；如需二次发布，请注明来源。
 
 ---
 
@@ -43,7 +43,7 @@
 - **跨市场对照**：同一天日本与中国台湾的 App Store 畅销榜 Top 30 重合 10 款，说明两地付费偏好同源，但三分之二仍然不同。
 - **付费榜的价格带**：美国付费榜 Top 30 里 29 款标价，中位 4.99 美元，区间 0.99–24.99 美元。
 
-复现方式：取 `/api/dates.json` 得到一个收录日，再取 `/api/rankings/{store}_{country}_{chart}_{date}.json`，按 `rows` 里的 `app_id` 比对即可。注意 `dates.json` 里部分历史日期的 `entries` 计数为 0，但对应快照文件存在，判断有无数据请以文件是否返回 200 为准。
+复现方式：取 `/api/dates.json` 得到一个收录日，再取 `/api/rankings/{store}_{country}_{chart}_{date}.json`，按 `rows` 里的 `app_id` 比对即可。`dates.json` 列出的是**当前可直接访问**的日期（滚动 7 天窗口），窗口内的文件一定存在；需要更早的数据请下载对应月份的归档包。
 
 ---
 
@@ -65,8 +65,8 @@
 - **品类维度切换**：支持总榜（Overall）与主要细分品类（如 iOS 游戏总榜 `6014`、Google Play 游戏总榜 `GAME` 及各子品类）。
 
 ### 2. 跨天历史无缝回溯
-- 收录并支持从 `2026-08-04` 至 `2026-11-23` 的 **110 个收录日**（覆盖 98% 自然日，缺失 2 天）。
-- 顶部日期选择器秒级切换，方便复盘任意历史时刻的竞争格局。
+- 站点在线保留**最近 7 个收录日**的逐日切片，顶部日期选择器秒级切换，方便复盘近期竞争格局。
+- 更早历史以「月度归档包」（`archive-YYYY-MM` Release，单个约 30–40 MB）形式长期公开，完整数据库另存于私有备份。
 
 ### 3. 榜单明细与真实排位异动
 - **排位升降角标**：直观展示应用排名较昨日真实数学位次差（`▲ +N` 排名跃升、`▼ -N` 排名下滑、`NEW` 首次新上榜、`—` 排名保持不变）。
@@ -177,7 +177,7 @@
     "store": "app_store",
     "rows": [
       {
-        "rank_no": 1,
+        "curr_rank": 1,
         "prev_rank": 1,
         "rank_change": 0,
         "status": "same",
@@ -192,7 +192,8 @@
       }
     ],
     "quant_summary": {
-      "avg_volatility": "1.20",
+      "avg_volatility": 1.06,
+      "volatility_sample": 29,
       "spiking_count": 3,
       "stable_count": 3,
       "new_count": 1
@@ -282,7 +283,7 @@ data = requests.get(rankings_url).json()
 print(f"\n=== {data['country'].upper()} 畅销榜 Top 5 ===")
 for item in data["rows"][:5]:
     change = f"▲+{item['rank_change']}" if item["rank_change"] > 0 else (f"▼{item['rank_change']}" if item["rank_change"] < 0 else "—")
-    print(f"#{item['rank_no']} [{change}] {item['name']} ({item['developer']})")
+    print(f"#{item['curr_rank']} [{change}] {item['name']} ({item['developer']})")
 ```
 
 #### JavaScript / TypeScript (浏览器前端 & Node.js 18+)
@@ -300,7 +301,7 @@ async function fetchTopApps() {
 
   console.log("今日异动总结:", json.market_attribution.exec_summary);
   json.rows.slice(0, 10).forEach(app => {
-    console.log(`#${app.rank_no} ${app.name} - ${app.developer}`);
+    console.log(`#${app.curr_rank} ${app.name} - ${app.developer}`);
   });
 }
 
@@ -325,6 +326,7 @@ python3 -m appstore_top30 dashboard --host 0.0.0.0 --port 8080
 
 ### 2. 每日数据自动化更新 (CI/CD)
 项目通过根目录下的 `.github/workflows/daily_update.yml` 配置了每日定时自动化运行流水线：
-- **触发时间**：每天 UTC 00:00（北京时间 08:00）。
-- **执行流程**：自动拉取最新官方榜单数据 -> 执行排位差值比对 -> 自动生成全套静态 JSON API -> 部署至 GitHub Pages。
+- **触发时间**：每天 UTC 02:15（北京时间 10:15）一次。
+- **执行流程**：从 Google Drive 恢复数据库 -> 拉取最新官方榜单 -> 排位差值比对 -> 生成静态 JSON API（滚动 7 天窗口，超窗口文件自动清理）-> 回写数据库到 Google Drive -> 提交 `docs/` 并部署 GitHub Pages。
+- **唯一真相源**：完整历史在 Google Drive 上的 SQLite 数据库，`docs/` 里的 JSON 只是发布产物；每月 2 号自动把上月数据打包成 `archive-YYYY-MM` Release。
 - 全程**无需自建服务器或常驻进程**，完全依托云端完成。

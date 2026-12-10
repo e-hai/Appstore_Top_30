@@ -7,6 +7,8 @@ import re
 import shutil
 import sqlite3
 import urllib.parse
+from datetime import date as _date
+from datetime import timedelta
 from pathlib import Path
 
 from . import analyze, category_intel, config, db
@@ -20,8 +22,64 @@ RANK_FILE_RE = re.compile(
     r"(?P<date>\d{4}-\d{2}-\d{2})\.json$"
 )
 
+# Matching: {store}_{date}.json  (per-day market summary)
+SUMMARY_FILE_RE = re.compile(
+    r"^(?P<store>app_store|play)_(?P<date>\d{4}-\d{2}-\d{2})\.json$"
+)
+
 # How many observed days feed avg_rank / std_dev / sharpe_ratio.
 QUANT_WINDOW = 30
+
+# How many points each /api/trend file keeps per app. Trend files are cumulative;
+# without a cap they grow forever and eventually dominate the repo size.
+TREND_POINTS = 90
+
+
+def cap_trend_points(trends: dict[str, list[dict]], limit: int = TREND_POINTS) -> dict[str, list[dict]]:
+    """Keep only the most recent ``limit`` observations per app."""
+    if limit <= 0:
+        return trends
+    for aid in list(trends.keys()):
+        pts = sorted(trends[aid], key=lambda p: p.get("date", ""))[-limit:]
+        if pts:
+            trends[aid] = pts
+        else:
+            trends.pop(aid, None)
+    return trends
+
+
+def prune_old_exports(api_dir: Path, keep_days: int) -> int:
+    """Delete ranking/summary JSON files older than the keep window.
+
+    The full history stays in the SQLite database (backed up to Drive) and in the
+    monthly archive releases; the Pages site only serves a rolling window so the
+    repository never approaches the 1 GB Pages limit.
+    """
+    if keep_days <= 0:
+        return 0
+    rankings_dir = api_dir / "rankings"
+    summary_dir = api_dir / "summary"
+    dates: set[str] = set()
+    if rankings_dir.is_dir():
+        for p in rankings_dir.iterdir():
+            m = RANK_FILE_RE.search(p.name)
+            if m:
+                dates.add(m.group("date"))
+    if not dates:
+        return 0
+    cutoff = (_date.fromisoformat(max(dates)) - timedelta(days=keep_days - 1)).isoformat()
+    removed = 0
+    for folder, pattern in ((rankings_dir, RANK_FILE_RE), (summary_dir, SUMMARY_FILE_RE)):
+        if not folder.is_dir():
+            continue
+        for p in folder.iterdir():
+            m = pattern.search(p.name)
+            if m and p.is_file() and m.group("date") < cutoff:
+                p.unlink()
+                removed += 1
+    if removed:
+        LOGGER.info("Pruned %d exported files older than %s", removed, cutoff)
+    return removed
 
 
 def build_export_index(rankings_dir: Path) -> dict[str, dict[str, list[Path]]]:
@@ -183,6 +241,7 @@ def generate_dates_json(
     conn: sqlite3.Connection,
     existing_dates_path: Path | None = None,
     summary_dir: Path | None = None,
+    keep_since: str | None = None,
 ) -> dict:
     grouped: dict[str, dict] = {}
 
@@ -247,6 +306,8 @@ def generate_dates_json(
         item["entries"] = sum(s.get("entries", 0) for s in item["stores"].values())
 
     sorted_dates = sorted(grouped.values(), key=lambda x: x["date"])
+    if keep_since:
+        sorted_dates = [d for d in sorted_dates if d["date"] >= keep_since]
     return {"dates": sorted_dates}
 
 
@@ -668,13 +729,15 @@ def build_rich_attribution(items: list[dict], date: str, country_code: str, coun
     }
 
 
-def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0) -> None:
+def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0, keep_days: int | None = None) -> None:
     """Export complete static website and static JSON API endpoints to out_dir for GitHub Pages."""
     out_dir.mkdir(parents=True, exist_ok=True)
     api_dir = out_dir / "api"
     api_dir.mkdir(parents=True, exist_ok=True)
     static_dir = out_dir / "static"
     static_dir.mkdir(parents=True, exist_ok=True)
+    if keep_days is None:
+        keep_days = dates_limit if dates_limit and dates_limit > 0 else 0
 
     # 1. Copy frontend static files (HTML, CSS, JS, API docs)
     src_static = Path(__file__).parent / "static"
@@ -692,7 +755,6 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0) -> No
             existing_dates_path=api_dir / "dates.json",
             summary_dir=api_dir / "summary",
         )
-        (api_dir / "dates.json").write_text(json.dumps(dates_data, ensure_ascii=False, indent=2), encoding="utf-8")
         # Determine which dates to actually export from current DB connection
         db_dates = [
             r[0] for r in conn.execute(
@@ -700,6 +762,16 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0) -> No
             ).fetchall()
         ]
         recent_dates = db_dates if (not dates_limit or dates_limit <= 0) else (db_dates[-dates_limit:] if len(db_dates) > dates_limit else db_dates)
+
+        # dates.json must describe exactly what is on disk: publishing 125 dates
+        # while only serving 7 days of files is what made the API look broken.
+        keep_since = None
+        if keep_days and keep_days > 0 and recent_dates:
+            keep_since = (
+                _date.fromisoformat(max(db_dates)) - timedelta(days=keep_days - 1)
+            ).isoformat()
+            dates_data["dates"] = [d for d in dates_data["dates"] if d["date"] >= keep_since]
+        (api_dir / "dates.json").write_text(json.dumps(dates_data, ensure_ascii=False, indent=2), encoding="utf-8")
 
         # 2.1 Export /api/openapi.json for third-party developers
         openapi_spec = generate_openapi_spec()
@@ -929,6 +1001,11 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0) -> No
                             except Exception as exc:
                                 LOGGER.warning("Could not merge existing trend file %s: %s", trend_target_file, exc)
 
+                        # Trend files are cumulative; cap each app to the most
+                        # recent TREND_POINTS observations so they cannot grow
+                        # without bound.
+                        cap_trend_points(trends)
+
                         trend_payload = {
                             "app_ids": list(trends.keys()),
                             "store": store,
@@ -943,3 +1020,6 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0) -> No
         LOGGER.info("Static site exported successfully to %s", out_dir)
     finally:
         conn.close()
+
+    if keep_days and keep_days > 0:
+        prune_old_exports(api_dir, keep_days)

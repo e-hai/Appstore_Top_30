@@ -67,6 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
     export_pages = sub.add_parser("export-pages", help="Export static website & JSON API for GitHub Pages")
     export_pages.add_argument("--out", type=Path, default=Path("docs"), help="Output directory (default: docs)")
     export_pages.add_argument("--days", type=int, default=7, help="Number of recent days to export rankings for (default: 7)")
+    export_pages.add_argument("--keep-days", type=int, default=None, help="Rolling window kept on disk; older JSON is deleted (default: same as --days, 0 keeps everything)")
     return parser
 
 
@@ -158,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "export-pages":
         from . import export_static
-        export_static.export_static_site(args.db, args.out, dates_limit=args.days)
+        export_static.export_static_site(args.db, args.out, dates_limit=args.days, keep_days=args.keep_days)
         LOGGER.info("successfully exported static pages to %s", args.out)
         return 0
 

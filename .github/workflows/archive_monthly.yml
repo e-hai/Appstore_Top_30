@@ -1,0 +1,88 @@
+name: Monthly Archive Release
+
+# 把上个月的全部榜单数据打成一个 .json.gz，挂在 GitHub Release 上。
+# Pages 只保留最近 7 天（体积可控），完整历史以这种方式长期公开可下载，
+# 不占用仓库体积，也不需要对象存储。
+
+on:
+  schedule:
+    # 每月 2 号 UTC 04:00（北京时间 12:00），归档上一个月
+    - cron: '0 4 2 * *'
+  workflow_dispatch:
+    inputs:
+      month:
+        description: '要归档的月份（YYYY-MM），留空则归档上个月'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: "rankings-state"
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install rclone
+        env:
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+        run: |
+          if [ -z "$RCLONE_CONFIG_B64" ]; then
+            echo "Google Drive not configured"; exit 1
+          fi
+          sudo apt-get update
+          sudo apt-get install -y rclone
+
+      - name: Restore database from Google Drive
+        env:
+          RCLONE_CONFIG: ${{ runner.temp }}/rclone.conf
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+        run: |
+          echo "$RCLONE_CONFIG_B64" | base64 -d > "$RCLONE_CONFIG"
+          chmod 600 "$RCLONE_CONFIG"
+          bash scripts/restore_gdrive.sh
+
+      - name: Resolve target month
+        id: target
+        env:
+          INPUT_MONTH: ${{ github.event.inputs.month }}
+        run: |
+          if [ -n "$INPUT_MONTH" ]; then
+            MONTH="$INPUT_MONTH"
+          else
+            MONTH=$(date -d "$(date +%Y-%m-01) -1 day" +%Y-%m)
+          fi
+          echo "month=$MONTH" >> "$GITHUB_OUTPUT"
+          echo "Archiving $MONTH"
+
+      - name: Build monthly bundle
+        run: |
+          python3 scripts/archive_month.py \
+            --db data/appstore_top30.db \
+            --month "${{ steps.target.outputs.month }}" \
+            --out dist
+
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MONTH: ${{ steps.target.outputs.month }}
+        run: |
+          ASSET=$(ls dist/*.json.gz)
+          SIZE=$(du -h "$ASSET" | cut -f1)
+          NOTES="本月全部榜单快照（App Store + Google Play，39 个国家/地区，含分类榜）。行数据为位置数组，字段顺序见文件内 columns 字段。压缩后体积 ${SIZE}。完整数据库保留在私有 Google Drive 备份中。"
+          gh release create "archive-${MONTH}" "$ASSET" \
+            --title "榜单归档 ${MONTH}" \
+            --notes "$NOTES" \
+            || gh release upload "archive-${MONTH}" "$ASSET" --clobber

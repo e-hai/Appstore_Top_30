@@ -83,20 +83,6 @@ jobs:
           chmod +x ./run_daily.sh
           ./run_daily.sh
 
-      - name: Backup database to Google Drive
-        # 回写放在发布之前，且失败不阻断发布（数据仍在 docs/ 里）
-        if: always()
-        continue-on-error: true
-        env:
-          RCLONE_CONFIG: ${{ runner.temp }}/rclone.conf
-          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
-        run: |
-          if [ -z "$RCLONE_CONFIG_B64" ]; then
-            echo "Skipping backup (no credentials)"
-            exit 0
-          fi
-          bash scripts/backup_gdrive.sh
-
       - name: Commit and push published snapshots
         run: |
           git config --global user.name 'github-actions[bot]'
@@ -121,3 +107,18 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+
+      - name: Backup database to Google Drive
+        # 放在发布之后：回写是整条链路里最慢的一步（约 47 分钟），
+        # 万一超出 6 小时 job 上限被取消，对外数据也已经发出去了。
+        if: always()
+        continue-on-error: true
+        env:
+          RCLONE_CONFIG: ${{ runner.temp }}/rclone.conf
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+        run: |
+          if [ -z "$RCLONE_CONFIG_B64" ]; then
+            echo "Skipping backup (no credentials)"
+            exit 0
+          fi
+          bash scripts/backup_gdrive.sh

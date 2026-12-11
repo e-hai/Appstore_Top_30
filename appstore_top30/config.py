@@ -351,12 +351,16 @@ def iter_countries(core_only: bool = False, skip_dead: bool = False) -> list[Cou
     return countries
 
 
-def country_batches(batches: int = 3, skip_dead: bool = True) -> list[set[str]]:
+def country_batches(batches: int = 3, skip_dead: bool = False) -> list[set[str]]:
     """Split the collection list into `batches` groups for parallel jobs.
 
     核心国和长尾国的请求量差两个数量级，必须交错分发，否则会出现"一批全是核心国、
     跑满 4 小时，另一批全是长尾国、10 分钟就完"的失衡。
-    """
+
+    skip_dead 默认 False：分片必须覆盖全部国家，因为 SKIP_STOREFRONTS 只是
+    iOS 侧的判断（那 6 国的 Play 榜单是正常的）。如果分片就按 iOS 的死名单裁掉，
+    Play 会跟着一起漏采，例如孟加拉 bd 的 Play 数据会整天消失。
+  """
     if batches < 1:
         raise ValueError("batches must be >= 1")
     countries = iter_countries(skip_dead=skip_dead)

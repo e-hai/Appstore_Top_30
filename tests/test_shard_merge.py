@@ -33,9 +33,14 @@ def _rows(base: int) -> list[dict]:
 class ShardRoundTripTest(unittest.TestCase):
     def test_batches_are_disjoint_and_complete(self):
         shards = config.country_batches(3)
-        self.assertEqual(sum(len(s) for s in shards), len(set().union(*shards)))
-        collected = {c.code for c in config.iter_countries(skip_dead=True)}
-        self.assertEqual(set().union(*shards), collected)
+        union = set().union(*shards)
+        self.assertEqual(sum(len(s) for s in shards), len(union))
+        # 分片必须覆盖全部国家：iOS 的死店面在 Play 侧还要采
+        self.assertEqual(union, {c.code for c in config.iter_countries()})
+        # iOS 采集仍会把这 6 国过滤掉，但不影响它们落在某个分片里
+        self.assertTrue(set(config.SKIP_STOREFRONTS) <= union)
+        self.assertEqual(len(union) - len(config.SKIP_STOREFRONTS),
+                         len(config.iter_countries(skip_dead=True)))
 
     def test_shard_jsonl_merges_into_main_db(self):
         with tempfile.TemporaryDirectory() as tmp:

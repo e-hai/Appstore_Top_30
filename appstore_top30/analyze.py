@@ -68,6 +68,7 @@ def _load_rows(
 
 
 def compare_rankings(prev_rows: list[dict], curr_rows: list[dict]) -> list[dict]:
+    has_prev = bool(prev_rows)
     prev_by_id = {str(row["app_id"]): row for row in prev_rows}
     curr_by_id = {str(row["app_id"]): row for row in curr_rows}
     changes: list[dict] = []
@@ -90,7 +91,10 @@ def compare_rankings(prev_rows: list[dict], curr_rows: list[dict]) -> list[dict]
             "prev_rating": prev.get("rating") if prev else None,
             "rating_count": curr.get("rating_count"),
         }
-        if prev is None:
+        if not has_prev:
+            item["status"] = "same"
+            item["rank_change"] = None
+        elif prev is None:
             item["status"] = "new"
             item["rank_change"] = None
         else:
@@ -151,11 +155,52 @@ def build_country_chart_summary(
     country: str,
     chart_type: str,
     store: str = "app_store",
+    genre_id: str | None = None,
 ) -> dict:
     curr_rows = _load_rows(conn, date, country, chart_type, store=store)
-    prev_rows = _load_rows(conn, prev_date, country, chart_type, store=store) if prev_date else []
-    has_previous = bool(prev_rows)
-    changes = compare_rankings(prev_rows, curr_rows) if has_previous else []
+    if genre_id is not None:
+        curr_rows = [r for r in curr_rows if str(r["genre_id"]) == str(genre_id)]
+        if prev_date is None:
+            prev_date = db.get_previous_date(
+                conn,
+                date,
+                store=store,
+                country=country,
+                chart_type=chart_type,
+                genre_id=str(genre_id),
+            )
+        prev_rows = (
+            [
+                r
+                for r in _load_rows(conn, prev_date, country, chart_type, store=store)
+                if str(r["genre_id"]) == str(genre_id)
+            ]
+            if prev_date
+            else []
+        )
+        has_previous = bool(prev_rows)
+        if not has_previous:
+            prev_date = None
+            changes = []
+        else:
+            changes = compare_rankings(prev_rows, curr_rows)
+    else:
+        prev_rows = _load_rows(conn, prev_date, country, chart_type, store=store) if prev_date else []
+        curr_by_genre: dict[str, list[dict]] = {}
+        prev_by_genre: dict[str, list[dict]] = {}
+        for row in curr_rows:
+            curr_by_genre.setdefault(str(row["genre_id"]), []).append(row)
+        for row in prev_rows:
+            prev_by_genre.setdefault(str(row["genre_id"]), []).append(row)
+        overlapping_genres = [g for g in curr_by_genre if g in prev_by_genre]
+        has_previous = bool(overlapping_genres)
+        if not has_previous:
+            prev_date = None
+            changes = []
+        else:
+            changes = []
+            for g in overlapping_genres:
+                changes.extend(compare_rankings(prev_by_genre[g], curr_by_genre[g]))
 
     status_counts = {status: 0 for status in ("new", "left", "up", "down", "same")}
     for change in changes:
@@ -439,48 +484,76 @@ def generate_market_attribution(
     store: str = "app_store",
     genre_id: str | None = None,
 ) -> dict:
+    target_genre = genre_id if genre_id else ("all" if store == "play" else "36")
     curr_rows = _load_rows(conn, date, country, chart_type, store)
-    prev_date = db.get_previous_date(conn, date, store=store)
+    prev_date = db.get_previous_date(
+        conn,
+        date,
+        store=store,
+        country=country,
+        chart_type=chart_type,
+        genre_id=str(target_genre),
+    )
     prev_rows = _load_rows(conn, prev_date, country, chart_type, store) if prev_date else []
 
-    target_genre = genre_id if genre_id else ("all" if store == "play" else "36")
     curr_filtered = [r for r in curr_rows if str(r["genre_id"]) == str(target_genre)]
     prev_filtered = [r for r in prev_rows if str(r["genre_id"]) == str(target_genre)]
+    has_previous = bool(prev_filtered)
+    if not has_previous:
+        prev_date = None
 
     changes = compare_rankings(prev_filtered, curr_filtered)
     quant_res = enrich_quant_factors(conn, changes, country, chart_type, store, target_genre)
     qs = quant_res["summary"]
     items = quant_res["items"]
 
-    # Rising Top 3 (客观排名提升最多)
-    rising = [i for i in items if i.get("rank_change") is not None and i["rank_change"] > 0]
-    rising_sorted = sorted(rising, key=lambda x: x["rank_change"], reverse=True)[:3]
-    rising_apps = [
-        {
-            "app_id": r["app_id"],
-            "name": r["name"],
-            "curr_rank": r["curr_rank"],
-            "rank_change": r["rank_change"],
-            "genre_name": r["genre_name"],
-            "developer": r["developer"],
-        }
-        for r in rising_sorted
-    ]
+    if not has_previous:
+        rising_apps = []
+        falling_apps = []
+        new_apps = []
+    else:
+        # Rising Top 3 (客观排名提升最多)
+        rising = [i for i in items if i.get("rank_change") is not None and i["rank_change"] > 0]
+        rising_sorted = sorted(rising, key=lambda x: x["rank_change"], reverse=True)[:3]
+        rising_apps = [
+            {
+                "app_id": r["app_id"],
+                "name": r["name"],
+                "curr_rank": r["curr_rank"],
+                "rank_change": r["rank_change"],
+                "genre_name": r["genre_name"],
+                "developer": r["developer"],
+            }
+            for r in rising_sorted
+        ]
 
-    # Falling Top 3 (客观排名下滑最多)
-    falling = [i for i in items if i.get("rank_change") is not None and i["rank_change"] < 0]
-    falling_sorted = sorted(falling, key=lambda x: x["rank_change"])[:3]
-    falling_apps = [
-        {
-            "app_id": f["app_id"],
-            "name": f["name"],
-            "curr_rank": f["curr_rank"],
-            "rank_change": f["rank_change"],
-            "genre_name": f["genre_name"],
-            "developer": f["developer"],
-        }
-        for f in falling_sorted
-    ]
+        # Falling Top 3 (客观排名下滑最多)
+        falling = [i for i in items if i.get("rank_change") is not None and i["rank_change"] < 0]
+        falling_sorted = sorted(falling, key=lambda x: x["rank_change"])[:3]
+        falling_apps = [
+            {
+                "app_id": f["app_id"],
+                "name": f["name"],
+                "curr_rank": f["curr_rank"],
+                "rank_change": f["rank_change"],
+                "genre_name": f["genre_name"],
+                "developer": f["developer"],
+            }
+            for f in falling_sorted
+        ]
+
+        # New entries (新上榜应用)
+        new_entries = [i for i in items if i.get("status") == "new"]
+        new_apps = [
+            {
+                "app_id": n["app_id"],
+                "name": n["name"],
+                "curr_rank": n["curr_rank"],
+                "genre_name": n["genre_name"],
+                "developer": n["developer"],
+            }
+            for n in new_entries
+        ]
 
     # Stable Top 3 (客观排名最为稳定)
     stable = [i for i in items if i.get("std_dev") is not None]
@@ -497,28 +570,12 @@ def generate_market_attribution(
         for s in stable_sorted
     ]
 
-    # New entries (新上榜应用)
-    new_entries = [i for i in items if i.get("status") == "new"]
-    new_apps = [
-        {
-            "app_id": n["app_id"],
-            "name": n["name"],
-            "curr_rank": n["curr_rank"],
-            "genre_name": n["genre_name"],
-            "developer": n["developer"],
-        }
-        for n in new_entries
-    ]
-
     country_map = {code: name for region in config.REGIONS.values() for code, name in region["countries"]}
     country_name = country_map.get(country, country.upper())
     chart_name = config.CHART_TYPES.get(chart_type, chart_type)
 
     spiker_name = qs.get("top_spiker_name", "应用")
     spiker_val = qs.get("top_spiker_val", "+0")
-    spiking_count = qs.get("spiking_count", 0)
-    stable_name = qs.get("top_stable_name", "头部应用")
-    new_count = qs.get("new_count", 0)
     avg_vol = qs.get("avg_volatility", "0.00")
     try:
         vol_num = float(avg_vol)
@@ -527,14 +584,19 @@ def generate_market_attribution(
 
     env_desc = "头部格局固化" if vol_num < 0.5 else "中等变动热度" if vol_num < 2.0 else "剧烈换血洗牌"
 
-    exec_summary = (
-        f"今日 {date} {country_name}{chart_name}大盘整体呈现【{env_desc}】态势。"
-        f"共监测到 {len(new_apps)} 款新晋上榜产品，{len(rising_apps)} 款应用排名上升（以 {spiker_name} 最快，提升 {spiker_val}），"
-        f"头部有 {len(stable_apps)} 款应用维持稳定在榜。"
-    )
+    if not has_previous:
+        exec_summary = f"{date} {country_name}{chart_name}：当日快照已收录，上一自然日缺少该品类可比数据，暂不计算排位变动。"
+    else:
+        exec_summary = (
+            f"今日 {date} {country_name}{chart_name}大盘整体呈现【{env_desc}】态势。"
+            f"共监测到 {len(new_apps)} 款新晋上榜产品，{len(rising_apps)} 款应用排名上升（以 {spiker_name} 最快，提升 {spiker_val}），"
+            f"头部有 {len(stable_apps)} 款应用维持稳定在榜。"
+        )
 
     return {
         "date": date,
+        "prev_date": prev_date,
+        "has_previous": has_previous,
         "country_name": country_name,
         "chart_name": chart_name,
         "exec_summary": exec_summary,

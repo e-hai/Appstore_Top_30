@@ -292,8 +292,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "date, country, chart are required"}, status=400)
             return
         genre = self._param(query, "genre") or None
+        target_genre = genre if genre else ("all" if store == "play" else "36")
         curr_rows = _query_rankings(conn, date, country, chart, genre, store=store)
-        prev_date = db.get_previous_date(conn, date, store=store)
+        prev_date = db.get_previous_date(
+            conn,
+            date,
+            store=store,
+            country=country,
+            chart_type=chart,
+            genre_id=str(target_genre),
+        )
         prev_rows = (
             _query_rankings(conn, prev_date, country, chart, genre, store=store)
             if prev_date

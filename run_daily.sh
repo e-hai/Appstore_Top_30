@@ -19,4 +19,4 @@ timeout 600 python3 -m appstore_top30 fetch-drivers "$@" >> logs/daily.log 2>&1 
   || echo "[warn] 元数据补全未在 10 分钟内跑完，跳过"
 
 # 导出失败必须让流水线失败，不能静默沿用旧页面
-python3 -m appstore_top30 export-pages --out docs >> logs/daily.log 2>&1
+python3 -m appstore_top30 export-pages --out docs --days 1 --keep-days 7 >> logs/daily.log 2>&1

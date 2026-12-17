@@ -121,5 +121,64 @@ class AnalyzeTest(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_partial_previous_day_subcategory_not_marked_all_new(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "partial.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                with conn:
+                    # 2026-12-13 only has overall ("36"), missing subcategory "6005".
+                    db.replace_snapshot(
+                        conn, "2026-12-13", "north_america", "us", "free", "36", "总榜",
+                        [_row(1, 1, genre="36"), _row(2, 2, genre="36")],
+                        "2026-12-13T00:00:00Z",
+                    )
+                    # 2026-12-14 has both overall ("36") and subcategory ("6005").
+                    db.replace_snapshot(
+                        conn, "2026-12-14", "north_america", "us", "free", "36", "总榜",
+                        [_row(2, 1, genre="36"), _row(3, 2, genre="36")],
+                        "2026-12-14T00:00:00Z",
+                    )
+                    db.replace_snapshot(
+                        conn, "2026-12-14", "north_america", "us", "free", "6005", "社交",
+                        [_row(10, 1, genre="6005"), _row(11, 2, genre="6005"), _row(12, 3, genre="6005")],
+                        "2026-12-14T00:00:00Z",
+                    )
+
+                self.assertEqual(
+                    db.get_previous_date(conn, "2026-12-14", store="app_store", country="us", chart_type="free", genre_id="36"),
+                    "2026-12-13",
+                )
+                self.assertIsNone(
+                    db.get_previous_date(conn, "2026-12-14", store="app_store", country="us", chart_type="free", genre_id="6005")
+                )
+
+                sub_summary = analyze.build_country_chart_summary(
+                    conn, "2026-12-14", None, "us", "free", genre_id="6005"
+                )
+                self.assertFalse(sub_summary["has_previous"])
+                self.assertEqual(sub_summary["new"], 0)
+                self.assertEqual(sub_summary["changes"], [])
+
+                sub_attr = analyze.generate_market_attribution(
+                    conn, "2026-12-14", "us", "free", genre_id="6005"
+                )
+                self.assertFalse(sub_attr["has_previous"])
+                self.assertEqual(sub_attr["new_apps"], [])
+
+                no_prev_changes = analyze.compare_rankings(
+                    [], [_row(10, 1, genre="6005"), _row(11, 2, genre="6005")]
+                )
+                self.assertTrue(all(c["status"] != "new" for c in no_prev_changes))
+
+                multi_summary = analyze.build_country_chart_summary(
+                    conn, "2026-12-14", "2026-12-13", "us", "free"
+                )
+                # Only app 3 from overlapping genre "36" is new; 6005's 3 apps are NOT marked new.
+                self.assertEqual(multi_summary["new"], 1)
+            finally:
+                conn.close()
+
 if __name__ == "__main__":
     unittest.main()

@@ -46,6 +46,8 @@ def build_parser() -> argparse.ArgumentParser:
     fetch.add_argument("--charts", type=_csv_list, default=list(config.CHART_TYPES.keys()), help="Comma-separated chart keys")
     fetch.add_argument("--top-n", type=int, default=config.TOP_N, help="Apps per chart (default 30)")
     fetch.add_argument("-f", "--force", action="store_true", help="Force re-fetch even if date is already complete")
+    fetch.add_argument("--batch", type=int, default=None, help="Only collect one shard of countries (0-based)")
+    fetch.add_argument("--batches", type=int, default=3, help="Total number of country shards (default 3)")
 
     report_parser = sub.add_parser("report", help="Generate HTML/CSV report for a date")
     report_parser.add_argument("-d", "--date", type=_parse_date, default=date_type.today().isoformat(), help="Report date (YYYY-MM-DD)")
@@ -189,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:
             charts=args.charts,
             top_n=args.top_n,
             force=args.force,
+            country_codes=_batch_countries(args),
         )
         if stats.get("skipped"):
             LOGGER.info("run skipped fetch for date %s: %s", args.date, stats.get("reason"))

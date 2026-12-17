@@ -156,16 +156,15 @@ def load_exported_day(
     return grouped
 
 
-def load_rank_series(
+def load_dated_rank_series(
     conn: sqlite3.Connection,
     store: str,
     country: str,
     chart_type: str,
     genre_id: str,
     until_date: str,
-    window: int = 30,
-) -> dict[str, list[int]]:
-    """Return real rank history per app for one chart, newest `window` points."""
+) -> dict[str, list[tuple[str, int]]]:
+    """Return real (date, rank) history per app up to ``until_date``."""
     if store == "play":
         sql = """
             SELECT r.package_name AS app_id, s.date AS date, r.rank_no AS rank_no
@@ -182,15 +181,43 @@ def load_rank_series(
             WHERE s.country = ? AND s.chart_type = ? AND s.genre_id = ? AND s.date <= ?
             ORDER BY s.date
         """
-    series: dict[str, list[int]] = {}
+    series: dict[str, list[tuple[str, int]]] = {}
     try:
         rows = conn.execute(sql, (country, chart_type, genre_id, until_date)).fetchall()
     except sqlite3.Error as exc:
         LOGGER.warning("rank series query failed (%s/%s/%s): %s", country, chart_type, genre_id, exc)
         return series
     for row in rows:
-        series.setdefault(str(row["app_id"]), []).append(int(row["rank_no"]))
-    return {app_id: ranks[-window:] for app_id, ranks in series.items()}
+        series.setdefault(str(row["app_id"]), []).append((str(row["date"]), int(row["rank_no"])))
+    return series
+
+
+def slice_rank_series(
+    dated_series: dict[str, list[tuple[str, int]]],
+    until_date: str,
+    window: int = QUANT_WINDOW,
+) -> dict[str, list[int]]:
+    """Slice a dated rank series up to ``until_date``, keeping newest ``window`` points."""
+    sliced: dict[str, list[int]] = {}
+    for app_id, points in dated_series.items():
+        ranks = [rank for d, rank in points if d <= until_date][-window:]
+        if ranks:
+            sliced[app_id] = ranks
+    return sliced
+
+
+def load_rank_series(
+    conn: sqlite3.Connection,
+    store: str,
+    country: str,
+    chart_type: str,
+    genre_id: str,
+    until_date: str,
+    window: int = 30,
+) -> dict[str, list[int]]:
+    """Return real rank history per app for one chart, newest `window` points."""
+    dated = load_dated_rank_series(conn, store, country, chart_type, genre_id, until_date)
+    return slice_rank_series(dated, until_date, window=window)
 
 
 def attach_quant_factors(
@@ -296,14 +323,22 @@ def generate_dates_json(
             d,
             {"date": d, "stores": {}, "countries": 0, "snapshots": 0, "entries": 0},
         )
-        item["stores"][row["store"]] = {
-            "countries": row["countries"],
-            "snapshots": row["snapshots"],
-            "entries": row["entries"],
-        }
-        item["countries"] = max(item["countries"], row["countries"])
-        item["snapshots"] = sum(s.get("snapshots", 0) for s in item["stores"].values())
-        item["entries"] = sum(s.get("entries", 0) for s in item["stores"].values())
+        existing_store = item["stores"].get(row["store"]) or {}
+        existing_snaps = int(existing_store.get("snapshots") or 0)
+        existing_entries = int(existing_store.get("entries") or 0)
+        existing_countries = int(existing_store.get("countries") or 0)
+        if int(row["snapshots"]) >= existing_snaps and int(row["entries"]) >= existing_entries:
+            item["stores"][row["store"]] = {
+                "countries": max(int(row["countries"]), existing_countries),
+                "snapshots": int(row["snapshots"]),
+                "entries": int(row["entries"]),
+            }
+        item["countries"] = max(
+            [int(item.get("countries") or 0)]
+            + [int(s.get("countries") or 0) for s in item["stores"].values()]
+        )
+        item["snapshots"] = sum(int(s.get("snapshots") or 0) for s in item["stores"].values())
+        item["entries"] = sum(int(s.get("entries") or 0) for s in item["stores"].values())
 
     sorted_dates = sorted(grouped.values(), key=lambda x: x["date"])
     if keep_since:
@@ -606,6 +641,7 @@ def load_all_rankings_for_date(conn: sqlite3.Connection, date: str, store: str =
 
 
 def fast_compare_rankings(prev_rows: list[dict], curr_rows: list[dict]) -> list[dict]:
+    has_prev = bool(prev_rows)
     prev_by_id = {str(row["app_id"]): row for row in prev_rows}
     curr_by_id = {str(row["app_id"]): row for row in curr_rows}
     changes: list[dict] = []
@@ -628,7 +664,10 @@ def fast_compare_rankings(prev_rows: list[dict], curr_rows: list[dict]) -> list[
             "prev_rating": prev.get("rating") if prev else None,
             "rating_count": curr.get("rating_count"),
         }
-        if prev is None:
+        if not has_prev:
+            item["status"] = "same"
+            item["rank_change"] = None
+        elif prev is None:
             item["status"] = "new"
             item["rank_change"] = None
         else:
@@ -680,11 +719,21 @@ def fast_compare_rankings(prev_rows: list[dict], curr_rows: list[dict]) -> list[
     return changes
 
 
-def build_rich_attribution(items: list[dict], date: str, country_code: str, country_name: str, chart_type: str) -> dict:
+def build_rich_attribution(
+    items: list[dict],
+    date: str,
+    country_code: str,
+    country_name: str,
+    chart_type: str,
+    has_previous: bool | None = None,
+) -> dict:
     """Build concise, objective attribution data without simulated rules or commercial news."""
+    no_baseline = (has_previous is False) or (
+        bool(items) and sum(1 for i in items if i.get("status") == "new") == len(items)
+    )
     rising_all = [i for i in items if (i.get("rank_change") or 0) > 0]
     falling_all = [i for i in items if (i.get("rank_change") or 0) < 0]
-    new_all = [i for i in items if i.get("status") == "new"]
+    new_all = [] if no_baseline else [i for i in items if i.get("status") == "new"]
 
     rising_sorted = sorted(rising_all, key=lambda x: x["rank_change"], reverse=True)[:3]
     falling_sorted = sorted(falling_all, key=lambda x: x["rank_change"])[:3]
@@ -707,7 +756,7 @@ def build_rich_attribution(items: list[dict], date: str, country_code: str, coun
     new_apps = [enrich_app(a) for a in new_sorted]
 
     chart_zh = config.CHART_TYPES.get(chart_type, chart_type)
-    if items and len(new_all) == len(items):
+    if no_baseline:
         # Every row has no baseline: publish the snapshot, do not claim movement.
         exec_summary = f"{date} {country_name}{chart_zh}：当日快照已收录，缺少可比前一日的数据，暂不计算排位变动。"
     else:
@@ -816,7 +865,8 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0, keep_
         # (that is what visitors and crawlers last saw) and falls back to the
         # database only when nothing has been published yet.
         export_index = build_export_index(rankings_dir)
-        series_cache: dict[tuple[str, str, str, str], dict[str, list[int]]] = {}
+        series_cache: dict[tuple[str, str, str, str], dict[str, list[tuple[str, int]]]] = {}
+        max_export_date = max(recent_dates) if recent_dates else ""
 
         for date in recent_dates:
             for store in ["app_store", "play"]:
@@ -842,7 +892,7 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0, keep_
                         c_rows = curr_day_map.get((country_spec.code, chart_type, "_overall"), [])
                         p_rows = prev_day_map.get((country_spec.code, chart_type, "_overall"), [])
                         has_prev = bool(p_rows)
-                        changes = fast_compare_rankings(p_rows, c_rows) if (has_prev or c_rows) else []
+                        changes = fast_compare_rankings(p_rows, c_rows) if has_prev else []
                         status_counts = {"new": 0, "left": 0, "up": 0, "down": 0, "same": 0}
                         for change in changes:
                             st = change.get("status")
@@ -886,12 +936,18 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0, keep_
                                 default_genre = "all" if store == "play" else config.GENRE_ROOT_ID
                                 cache_key = (store, country_code, chart_type, default_genre)
                                 if cache_key not in series_cache:
-                                    series_cache[cache_key] = load_rank_series(
-                                        conn, store, country_code, chart_type, default_genre, date
+                                    series_cache[cache_key] = load_dated_rank_series(
+                                        conn, store, country_code, chart_type, default_genre, max_export_date
                                     )
-                                attach_quant_factors(items, series_cache[cache_key], QUANT_WINDOW)
+                                attach_quant_factors(
+                                    items,
+                                    slice_rank_series(series_cache[cache_key], date, QUANT_WINDOW),
+                                    QUANT_WINDOW,
+                                )
 
-                                attribution = build_rich_attribution(items, date, country_code, country_name, chart_type)
+                                attribution = build_rich_attribution(
+                                    items, date, country_code, country_name, chart_type, has_previous=bool(p_rows)
+                                )
 
                                 rankings_payload = {
                                     "date": date,
@@ -919,12 +975,18 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0, keep_
 
                                 g_cache_key = (store, country_code, chart_type, g_id)
                                 if g_cache_key not in series_cache:
-                                    series_cache[g_cache_key] = load_rank_series(
-                                        conn, store, country_code, chart_type, g_id, date
+                                    series_cache[g_cache_key] = load_dated_rank_series(
+                                        conn, store, country_code, chart_type, g_id, max_export_date
                                     )
-                                attach_quant_factors(g_items, series_cache[g_cache_key], QUANT_WINDOW)
+                                attach_quant_factors(
+                                    g_items,
+                                    slice_rank_series(series_cache[g_cache_key], date, QUANT_WINDOW),
+                                    QUANT_WINDOW,
+                                )
 
-                                g_attr = build_rich_attribution(g_items, date, country_code, country_name, chart_type)
+                                g_attr = build_rich_attribution(
+                                    g_items, date, country_code, country_name, chart_type, has_previous=bool(p_g_rows)
+                                )
 
                                 g_payload = {
                                     "date": date,

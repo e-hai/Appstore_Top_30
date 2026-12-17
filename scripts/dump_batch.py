@@ -13,18 +13,22 @@ from pathlib import Path
 
 APP_STORE_SQL = """
 SELECT s.id, s.date, s.region, s.country, s.chart_type, s.genre_id, s.genre_name, s.fetched_at,
-       r.rank_no, r.app_id, r.name, r.developer, r.price_amount, r.currency, r.rating, r.rating_count
+       r.rank_no, r.app_id, r.name, r.developer, r.price_amount, r.currency, r.rating, r.rating_count,
+       a.bundle_id, a.icon_url
 FROM snapshots s
 JOIN rankings r ON r.snapshot_id = s.id
+LEFT JOIN apps a ON a.app_id = r.app_id
 WHERE s.date = ?
 ORDER BY s.id, r.rank_no
 """
 
 PLAY_SQL = """
 SELECT s.id, s.date, s.region, s.country, s.chart_type, s.category_id, s.category_name, s.fetched_at,
-       r.rank_no, r.package_name, r.name, r.developer, r.price_amount, r.currency, r.rating, r.rating_count
+       r.rank_no, r.package_name, r.name, r.developer, r.price_amount, r.currency, r.rating, r.rating_count,
+       a.icon_url
 FROM play_snapshots s
 JOIN play_rankings r ON r.snapshot_id = s.id
+LEFT JOIN play_apps a ON a.package_name = r.package_name
 WHERE s.date = ?
 ORDER BY s.id, r.rank_no
 """
@@ -50,18 +54,22 @@ def _collect(conn: sqlite3.Connection, sql: str, date: str, store: str) -> list[
                 "fetched_at": row[7],
                 "rows": [],
             }
-        current["rows"].append(
-            {
-                "rank": row[8],
-                "app_id": str(row[9]),
-                "name": row[10],
-                "developer": row[11],
-                "price_amount": row[12],
-                "currency": row[13],
-                "rating": row[14],
-                "rating_count": row[15],
-            }
-        )
+        item = {
+            "rank": row[8],
+            "app_id": str(row[9]),
+            "name": row[10],
+            "developer": row[11],
+            "price_amount": row[12],
+            "currency": row[13],
+            "rating": row[14],
+            "rating_count": row[15],
+        }
+        if store == "app_store":
+            item["bundle_id"] = row[16]
+            item["icon_url"] = row[17]
+        else:
+            item["icon_url"] = row[16]
+        current["rows"].append(item)
     if current is not None:
         blocks.append(current)
     for block in blocks:

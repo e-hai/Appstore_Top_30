@@ -2,6 +2,8 @@
 
 import sqlite3
 from contextlib import closing
+from datetime import date as date_type
+from datetime import timedelta
 from pathlib import Path
 
 SCHEMA = """
@@ -230,6 +232,8 @@ def clear_snapshots(
     charts: list[str],
 ) -> None:
     """Remove snapshots for a date before a fresh fetch to avoid stale data."""
+    if not countries or not charts:
+        return
     placeholders_countries = ",".join("?" for _ in countries)
     placeholders_charts = ",".join("?" for _ in charts)
     with conn:
@@ -260,7 +264,11 @@ def replace_snapshot(
                 """
                 INSERT INTO apps (app_id, bundle_id, name, developer, icon_url, first_seen)
                 VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(app_id) DO NOTHING
+                ON CONFLICT(app_id) DO UPDATE SET
+                    bundle_id = COALESCE(NULLIF(excluded.bundle_id, ''), apps.bundle_id),
+                    name = COALESCE(NULLIF(excluded.name, ''), apps.name),
+                    developer = COALESCE(NULLIF(excluded.developer, ''), apps.developer),
+                    icon_url = COALESCE(NULLIF(excluded.icon_url, ''), apps.icon_url)
                 """,
                 (
                     row["app_id"],
@@ -320,6 +328,8 @@ def clear_play_snapshots(
     charts: list[str],
 ) -> None:
     """Remove Google Play snapshots for a date before a fresh fetch."""
+    if not countries or not charts:
+        return
     placeholders_countries = ",".join("?" for _ in countries)
     placeholders_charts = ",".join("?" for _ in charts)
     with conn:
@@ -350,7 +360,10 @@ def replace_play_snapshot(
                 """
                 INSERT INTO play_apps (package_name, name, developer, icon_url, first_seen)
                 VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(package_name) DO NOTHING
+                ON CONFLICT(package_name) DO UPDATE SET
+                    name = COALESCE(NULLIF(excluded.name, ''), play_apps.name),
+                    developer = COALESCE(NULLIF(excluded.developer, ''), play_apps.developer),
+                    icon_url = COALESCE(NULLIF(excluded.icon_url, ''), play_apps.icon_url)
                 """,
                 (
                     row["app_id"],
@@ -408,12 +421,40 @@ def list_dates(conn: sqlite3.Connection, store: str = "app_store") -> list[str]:
     return [row["date"] for row in rows]
 
 
-def get_previous_date(conn: sqlite3.Connection, date: str, store: str = "app_store") -> str | None:
+def get_previous_date(
+    conn: sqlite3.Connection,
+    date: str,
+    store: str = "app_store",
+    country: str | None = None,
+    chart_type: str | None = None,
+    genre_id: str | None = None,
+) -> str | None:
     table = "snapshots" if store == "app_store" else "play_snapshots"
+    if country is None and chart_type is None and genre_id is None:
+        row = conn.execute(
+            f"SELECT MAX(date) AS d FROM {table} WHERE date < ?", (date,)
+        ).fetchone()
+        return row["d"] if row and row["d"] else None
+
+    prev_cal = (date_type.fromisoformat(date) - timedelta(days=1)).isoformat()
+    genre_col = "genre_id" if store == "app_store" else "category_id"
+    clauses = ["date = ?"]
+    params: list[str] = [prev_cal]
+    if country is not None:
+        clauses.append("country = ?")
+        params.append(country)
+    if chart_type is not None:
+        clauses.append("chart_type = ?")
+        params.append(chart_type)
+    if genre_id is not None:
+        clauses.append(f"{genre_col} = ?")
+        params.append(str(genre_id))
+    where_sql = " AND ".join(clauses)
     row = conn.execute(
-        f"SELECT MAX(date) AS d FROM {table} WHERE date < ?", (date,)
+        f"SELECT 1 FROM {table} WHERE {where_sql} LIMIT 1",
+        params,
     ).fetchone()
-    return row["d"] if row and row["d"] else None
+    return prev_cal if row else None
 
 
 def snapshot_counts(conn: sqlite3.Connection, date: str, store: str = "app_store") -> dict:

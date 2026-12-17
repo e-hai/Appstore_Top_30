@@ -136,6 +136,205 @@ class ExportWindowIntegrationTest(unittest.TestCase):
             dates = json.loads((out / "api" / "dates.json").read_text(encoding="utf-8"))["dates"]
             self.assertEqual([d["date"] for d in dates], ["2026-12-08", "2026-12-09"])
 
+    def test_series_cache_advances_quant_window_across_dates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root / "test.db"
+            _make_db(db_path, ["2026-12-07", "2026-12-08", "2026-12-09"])
+            # Add a new app (1004) appearing only on 12-08 and 12-09
+            conn = db.connect(db_path)
+            try:
+                conn.execute(
+                    "INSERT INTO apps (app_id, name, developer, first_seen) VALUES (1004, 'App 4', 'Dev', '2026-12-08')"
+                )
+                for date, rank in (("2026-12-08", 4), ("2026-12-09", 5)):
+                    sid = conn.execute(
+                        "SELECT id FROM snapshots WHERE date = ? AND country = 'us' AND chart_type = 'free' AND genre_id = '36'",
+                        (date,),
+                    ).fetchone()["id"]
+                    conn.execute(
+                        "INSERT INTO rankings (snapshot_id, rank_no, app_id, name, developer, price_amount, currency, rating, rating_count) "
+                        "VALUES (?, ?, 1004, 'App 4', 'Dev', 0.0, 'USD', 4.5, 100)",
+                        (sid, rank),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+            out = root / "docs"
+            export_static.export_static_site(db_path, out, dates_limit=3, keep_days=3)
+
+            day3 = json.loads((out / "api" / "rankings" / "app_store_us_free_2026-12-09.json").read_text(encoding="utf-8"))
+            by_id = {row["app_id"]: row for row in day3["rows"]}
+            self.assertEqual(by_id["1001"]["quant_window_days"], 3)
+            self.assertEqual(by_id["1004"]["quant_window_days"], 2)
+            self.assertEqual(by_id["1004"]["avg_rank"], 4.5)
+            self.assertGreater(by_id["1004"]["std_dev"], 0)
+
+    def test_import_exported_json_round_trip(self):
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+        import import_exported_json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rankings_dir = root / "rankings"
+            rankings_dir.mkdir()
+            (rankings_dir / "app_store_us_free_2026-12-10.json").write_text(
+                json.dumps({
+                    "date": "2026-12-10",
+                    "country": "us",
+                    "chart": "free",
+                    "store": "app_store",
+                    "rows": [
+                        {
+                            "curr_rank": 1,
+                            "app_id": "12345",
+                            "name": "Test iOS",
+                            "developer": "Dev",
+                            "icon_url": "https://img/ios.png",
+                            "genre_id": "36",
+                            "genre_name": "总榜",
+                            "price_amount": 0.0,
+                            "price_currency": "USD",
+                            "rating": 4.8,
+                            "rating_count": 500,
+                        }
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            (rankings_dir / "play_us_grossing_GAME_2026-12-10.json").write_text(
+                json.dumps({
+                    "date": "2026-12-10",
+                    "country": "us",
+                    "chart": "grossing",
+                    "store": "play",
+                    "genre_id": "GAME",
+                    "rows": [
+                        {
+                            "curr_rank": 1,
+                            "app_id": "com.test.game",
+                            "name": "Test Play",
+                            "developer": "PlayDev",
+                            "icon_url": "https://img/play.png",
+                            "genre_id": "GAME",
+                            "genre_name": "游戏",
+                            "price_amount": 0.0,
+                            "price_currency": "USD",
+                            "rating": 4.6,
+                            "rating_count": None,
+                        }
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            db_path = root / "rescued.db"
+            stats = import_exported_json.import_rankings_dir(db_path, rankings_dir, dates={"2026-12-10"})
+            self.assertEqual(stats["app_store"], 1)
+            self.assertEqual(stats["play"], 1)
+
+            conn = db.connect(db_path)
+            try:
+                ios_app = conn.execute("SELECT icon_url FROM apps WHERE app_id = 12345").fetchone()
+                play_app = conn.execute("SELECT icon_url FROM play_apps WHERE package_name = 'com.test.game'").fetchone()
+                self.assertEqual(ios_app["icon_url"], "https://img/ios.png")
+                self.assertEqual(play_app["icon_url"], "https://img/play.png")
+            finally:
+                conn.close()
+
+    def test_dates_json_does_not_downgrade_existing_full_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root / "partial.db"
+            _make_db(db_path, ["2026-12-11"])
+
+            dates_path = root / "dates.json"
+            existing = {
+                "dates": [
+                    {
+                        "date": "2026-12-11",
+                        "stores": {
+                            "app_store": {"countries": 139, "snapshots": 5234, "entries": 152562},
+                            "play": {"countries": 145, "snapshots": 5887, "entries": 149012},
+                        },
+                        "countries": 145,
+                        "snapshots": 11121,
+                        "entries": 301574,
+                    }
+                ]
+            }
+            dates_path.write_text(json.dumps(existing), encoding="utf-8")
+
+            conn = db.connect(db_path)
+            try:
+                merged = export_static.generate_dates_json(conn, existing_dates_path=dates_path)
+            finally:
+                conn.close()
+
+            self.assertEqual(len(merged["dates"]), 1)
+            day = merged["dates"][0]
+            self.assertEqual(day["snapshots"], 11121)
+            self.assertEqual(day["entries"], 301574)
+            self.assertEqual(day["countries"], 145)
+            self.assertEqual(day["stores"]["app_store"]["snapshots"], 5234)
+            self.assertEqual(day["stores"]["play"]["snapshots"], 5887)
+
+    def test_export_days_1_keep_days_7_preserves_window_and_prunes_older(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root / "test.db"
+            _make_db(db_path, ["2026-12-11", "2026-12-17"])
+            out = root / "docs"
+            api = out / "api"
+            (api / "rankings").mkdir(parents=True)
+            (api / "summary").mkdir(parents=True)
+
+            # Seed 8 days on disk (12-10 .. 12-17); 12-10 should be pruned, 12-11..16 preserved.
+            for day in range(10, 17):
+                d = f"2026-12-{day:02d}"
+                (api / "rankings" / f"app_store_us_free_{d}.json").write_text(
+                    json.dumps({"date": d, "preserved": True, "rows": []}), encoding="utf-8"
+                )
+                (api / "summary" / f"app_store_{d}.json").write_text(
+                    json.dumps({"date": d, "preserved": True}), encoding="utf-8"
+                )
+            (api / "dates.json").write_text(
+                json.dumps({
+                    "dates": [
+                        {
+                            "date": "2026-12-11",
+                            "stores": {
+                                "app_store": {"countries": 139, "snapshots": 5234, "entries": 152562},
+                                "play": {"countries": 145, "snapshots": 5887, "entries": 149012},
+                            },
+                            "countries": 145,
+                            "snapshots": 11121,
+                            "entries": 301574,
+                        }
+                    ]
+                }),
+                encoding="utf-8",
+            )
+
+            export_static.export_static_site(db_path, out, dates_limit=1, keep_days=7)
+
+            served = sorted(p.name for p in (api / "rankings").glob("*.json"))
+            self.assertNotIn("app_store_us_free_2026-12-10.json", served)
+            self.assertIn("app_store_us_free_2026-12-11.json", served)
+            self.assertIn("app_store_us_free_2026-12-16.json", served)
+            self.assertIn("app_store_us_free_2026-12-17.json", served)
+
+            # Preserved historical file was not overwritten by partial DB export.
+            preserved_11 = json.loads((api / "rankings" / "app_store_us_free_2026-12-11.json").read_text(encoding="utf-8"))
+            self.assertTrue(preserved_11.get("preserved"))
+
+            dates = json.loads((api / "dates.json").read_text(encoding="utf-8"))["dates"]
+            by_date = {d["date"]: d for d in dates}
+            self.assertIn("2026-12-11", by_date)
+            self.assertIn("2026-12-17", by_date)
+            self.assertEqual(by_date["2026-12-11"]["snapshots"], 11121)
+
 
 if __name__ == "__main__":
     unittest.main()

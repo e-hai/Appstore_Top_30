@@ -1,0 +1,111 @@
+name: Migrate Legacy DB to Daily Partitions
+
+# 一次性迁移工具：在 GitHub Runner 上将旧单库 data/appstore_top30.db.zst
+# 按日拆分为 gdrive:appstore-top30/daily/YYYY-MM-DD/{app_store,play}.jsonl.zst，
+# 并做逐日行数严格对账。旧库保留在 data/ 作为 7 天安全垫。
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_date:
+        description: "可选起始日期 (YYYY-MM-DD)，留空从头迁移"
+        required: false
+        default: ""
+      to_date:
+        description: "可选结束日期 (YYYY-MM-DD)，留空到最新一天"
+        required: false
+        default: ""
+      dry_run:
+        description: "仅拆分和对账，不上传 Google Drive"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "rankings-state"
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install rclone and zstd
+        env:
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+        run: |
+          if [ -z "$RCLONE_CONFIG_B64" ]; then
+            echo "RCLONE_CONFIG_B64 secret is missing" >&2
+            exit 1
+          fi
+          sudo apt-get update
+          sudo apt-get install -y rclone zstd
+
+      - name: Configure rclone
+        env:
+          RCLONE_CONFIG: ${{ runner.temp }}/rclone.conf
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+        run: |
+          echo "$RCLONE_CONFIG_B64" | base64 -d > "$RCLONE_CONFIG"
+          chmod 600 "$RCLONE_CONFIG"
+
+      - name: Restore legacy SQLite database
+        env:
+          RCLONE_CONFIG: ${{ runner.temp }}/rclone.conf
+          DB_PATH: ${{ runner.temp }}/legacy.db
+        run: bash scripts/restore_gdrive.sh
+
+      - name: Split legacy database into daily partitions with reconciliation
+        env:
+          FROM_DATE: ${{ inputs.from_date }}
+          TO_DATE: ${{ inputs.to_date }}
+        run: |
+          ARGS=(--db "${{ runner.temp }}/legacy.db" --out-dir "${{ runner.temp }}/daily_out")
+          if [ -n "$FROM_DATE" ]; then
+            ARGS+=(--from "$FROM_DATE")
+          fi
+          if [ -n "$TO_DATE" ]; then
+            ARGS+=(--to "$TO_DATE")
+          fi
+          python3 scripts/split_db_to_daily.py "${ARGS[@]}"
+          LOCAL_COUNT=$(find "${{ runner.temp }}/daily_out" -name '*.jsonl.zst' | wc -l)
+          TOTAL_SIZE=$(du -sh "${{ runner.temp }}/daily_out" | cut -f1)
+          echo "LOCAL_COUNT=$LOCAL_COUNT" >> "$GITHUB_ENV"
+          echo "Ready to upload: $LOCAL_COUNT files, total size $TOTAL_SIZE"
+
+      - name: Upload daily partitions to Google Drive
+        if: ${{ inputs.dry_run != true }}
+        env:
+          RCLONE_CONFIG: ${{ runner.temp }}/rclone.conf
+        run: |
+          rclone --config "$RCLONE_CONFIG" copy \
+            "${{ runner.temp }}/daily_out" "gdrive:appstore-top30/daily" \
+            --transfers 2 \
+            --checkers 4 \
+            --tpslimit 2 \
+            --tpslimit-burst 2 \
+            --retries 5 \
+            --retries-sleep 30s \
+            --low-level-retries 10 \
+            --stats 60s \
+            --stats-one-line
+
+          REMOTE_COUNT=$(rclone --config "$RCLONE_CONFIG" lsf -R "gdrive:appstore-top30/daily" --files-only --include '*.jsonl.zst' | wc -l)
+          echo "Uploaded & verified: remote .jsonl.zst count = $REMOTE_COUNT (local batch = $LOCAL_COUNT)"
+          if [ "$REMOTE_COUNT" -lt "$LOCAL_COUNT" ]; then
+            echo "Remote file count ($REMOTE_COUNT) is smaller than local batch ($LOCAL_COUNT)" >&2
+            exit 1
+          fi

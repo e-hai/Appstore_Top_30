@@ -523,9 +523,11 @@ def generate_footprint_json(
     store: str,
     date: str,
 ) -> dict:
-    """Build a compact per-app global footprint index `[country, chart, genre_id, rank]`."""
+    """Build a compact per-app global footprint index and lightweight app metadata."""
     allowed_genres = {"all", "GAME"} if store == "play" else {config.GENRE_ROOT_ID, config.GAMES_GENRE_ID}
     apps: dict[str, list[list]] = {}
+    meta: dict[str, list[str]] = {}
+    meta_is_us: set[str] = set()
     for (country, chart_type, genre_id), rows in day_map.items():
         if genre_id not in allowed_genres:
             continue
@@ -534,9 +536,25 @@ def generate_footprint_json(
             apps.setdefault(aid, []).append(
                 [country, chart_type, str(genre_id), int(row["rank_no"])]
             )
+            name = str(row.get("name") or "")
+            dev = str(row.get("developer") or "")
+            icon = str(row.get("icon_url") or "")
+            if aid not in meta:
+                meta[aid] = [name, dev, icon]
+            elif country == "us" and aid not in meta_is_us:
+                meta[aid] = [name or meta[aid][0], dev or meta[aid][1], icon or meta[aid][2]]
+            else:
+                if not meta[aid][0] and name:
+                    meta[aid][0] = name
+                if not meta[aid][1] and dev:
+                    meta[aid][1] = dev
+                if not meta[aid][2] and icon:
+                    meta[aid][2] = icon
+            if country == "us":
+                meta_is_us.add(aid)
     for entries in apps.values():
         entries.sort(key=lambda e: (e[3], e[0], e[1], e[2]))
-    return {"store": store, "date": date, "apps": apps}
+    return {"store": store, "date": date, "apps": apps, "meta": meta}
 
 
 def generate_meta_json(conn: sqlite3.Connection, date: str | None, store: str) -> dict:

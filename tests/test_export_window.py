@@ -369,7 +369,9 @@ class ExportWindowIntegrationTest(unittest.TestCase):
                 ios_fp["apps"]["101"],
                 [["sa", "free", "6014", 1], ["us", "free", "36", 2]],
             )
+            self.assertEqual(ios_fp["meta"]["101"], ["App 101", "Dev", "u1"])
             self.assertEqual(play_fp["apps"]["com.one"], [["us", "free", "all", 1]])
+            self.assertEqual(play_fp["meta"]["com.one"], ["Play One", "PDev", "p1"])
 
 
 if __name__ == "__main__":

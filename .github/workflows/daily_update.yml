@@ -1,7 +1,7 @@
 name: Daily Collect, Export and Pages Deploy
 
-# 唯一的主流水线：分片采集（并行）-> 合并进主库 -> 导出静态 API -> 发布 Pages -> 回写数据库。
-# 数据库（SQLite）以 Google Drive 为唯一真相源；docs/ 里的 JSON 只是发布产物。
+# 唯一的主流水线：分片采集（并行）-> 打包当日 .jsonl.zst -> 补拉近 30 天分区（优先走 Cache）
+# -> 现场拼装 30 天临时热库 -> 导出静态 API -> 发布 Pages -> 仅上传当日 2 个分区文件至 Google Drive。
 # 拆片的理由：145 个国家单 job 采不完（GitHub 单 job 硬上限 6 小时，2026-12-10 因此丢过一天）。
 
 on:
@@ -14,7 +14,13 @@ on:
     paths:
       - 'appstore_top30/**'
       - 'requirements.txt'
-      - '.github/workflows/**'
+      - 'run_daily.sh'
+      - 'scripts/pack_daily.py'
+      - 'scripts/hydrate_window_db.py'
+      - 'scripts/sync_daily.sh'
+      - 'scripts/backup_daily.sh'
+      - 'scripts/daily_io.py'
+      - '.github/workflows/daily_update.yml'
   workflow_dispatch:
     inputs:
       simulate_backup_failure:
@@ -29,7 +35,7 @@ permissions:
   id-token: write
 
 concurrency:
-  # 与手动采集流水线共用，避免两个 run 同时读写 Google Drive 上的同一个库
+  # 与手动采集/月归档流水线共用，避免两个 run 同时写同一天分区
   group: "rankings-state"
   cancel-in-progress: false
 
@@ -88,7 +94,7 @@ jobs:
   collect-and-publish:
     needs: collect-shard
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 120
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -110,32 +116,39 @@ jobs:
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
           pip install pytest
 
-      - name: Install rclone
+      - name: Install zstd and rclone
         env:
           RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
         run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd
           if [ -z "$RCLONE_CONFIG_B64" ]; then
-            echo "Google Drive not configured, running without database history"
+            echo "Google Drive not configured, skipping rclone install"
             exit 0
           fi
-          sudo apt-get update
-          sudo apt-get install -y rclone zstd
+          sudo apt-get install -y rclone
 
-      - name: Restore database from Google Drive
+      - name: Configure rclone
         env:
           RCLONE_CONFIG: ${{ runner.temp }}/rclone.conf
           RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
         run: |
           if [ -z "$RCLONE_CONFIG_B64" ]; then
-            echo "Skipping restore (no credentials)"
+            echo "Skipping rclone config (no credentials)"
             exit 0
           fi
           echo "$RCLONE_CONFIG_B64" | base64 -d > "$RCLONE_CONFIG"
           chmod 600 "$RCLONE_CONFIG"
-          bash scripts/restore_gdrive.sh
 
       - name: Run tests
         run: python -m pytest -q
+
+      - name: Restore daily partition cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/appstore-top30/daily
+          key: daily-partitions-v1-${{ github.run_id }}
+          restore-keys: daily-partitions-v1-
 
       - name: Download shard artifacts
         uses: actions/download-artifact@v4
@@ -143,14 +156,40 @@ jobs:
           pattern: shard-*
           path: shards
 
-      - name: Merge shards into main database
-        env:
-          DB: ${{ github.workspace }}/data/appstore_top30.db
-        run: python3 scripts/import_batch.py --db "$DB" shards/*/*.jsonl
+      - name: Pack daily partitions
+        run: |
+          python3 scripts/pack_daily.py \
+            --out-dir packed_daily \
+            --cache-dir "$HOME/.cache/appstore-top30/daily" \
+            --dates-out packed_daily/dates.txt \
+            shards/*/*.jsonl
 
-      - name: Fetch app metadata & export static GitHub Pages
+      - name: Sync missing 30-day partitions from Google Drive
+        env:
+          RCLONE_CONFIG: ${{ runner.temp }}/rclone.conf
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+        run: |
+          if [ -z "$RCLONE_CONFIG_B64" ]; then
+            echo "Skipping Google Drive daily sync (no credentials)"
+            exit 0
+          fi
+          bash scripts/sync_daily.sh \
+            --cache-dir "$HOME/.cache/appstore-top30/daily" \
+            --days 30 \
+            --keep-days 35 \
+            --skip-dates-file packed_daily/dates.txt
+
+      - name: Hydrate ephemeral 30-day SQLite database
+        run: |
+          python3 scripts/hydrate_window_db.py \
+            --daily-dir "$HOME/.cache/appstore-top30/daily" \
+            --out "${{ runner.temp }}/hot_30d.db" \
+            --days 30
+
+      - name: Export static GitHub Pages
         env:
           SKIP_COLLECT: '1'
+          DB_PATH: ${{ runner.temp }}/hot_30d.db
         run: |
           chmod +x ./run_daily.sh
           ./run_daily.sh
@@ -180,9 +219,9 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v5
 
-      - name: Backup database to Google Drive
+      - name: Backup daily partition to Google Drive
         # 放在发布之后：即使触发 Google 429 也不阻断对外 Pages 发布，
-        # 但不再静默吞掉失败（去掉 continue-on-error），并保留 14 天增量兜底。
+        # 单日仅上传 2 个 ~5-9 MB 的 .jsonl.zst 文件，失败留 14 天 fallback artifact。
         id: backup_gdrive
         if: ${{ !cancelled() }}
         env:
@@ -197,12 +236,12 @@ jobs:
             echo "Skipping backup (no credentials)"
             exit 0
           fi
-          bash scripts/backup_gdrive.sh
+          bash scripts/backup_daily.sh --packed-dir packed_daily
 
       - name: Upload daily delta fallback artifact on backup failure
         if: ${{ failure() && steps.backup_gdrive.outcome == 'failure' }}
         uses: actions/upload-artifact@v4
         with:
           name: daily-delta-fallback-${{ github.run_id }}
-          path: shards/*/*.jsonl
+          path: packed_daily/
           retention-days: 14

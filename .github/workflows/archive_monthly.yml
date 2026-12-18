@@ -1,8 +1,8 @@
 name: Monthly Archive Release
 
 # 把上个月的全部榜单数据打成一个 .json.gz，挂在 GitHub Release 上。
-# Pages 只保留最近 7 天（体积可控），完整历史以这种方式长期公开可下载，
-# 不占用仓库体积，也不需要对象存储。
+# Pages 只保留最近 7 天（体积可控），完整历史保存在 Google Drive 按天分区目录中，
+# 本流水线仅按目标月份拉取当月约 60 个 .jsonl.zst 分区流式归档，不再下载全量 SQLite。
 
 on:
   schedule:
@@ -29,13 +29,15 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Install rclone
+      - name: Install rclone and zstd
         env:
           RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
         run: |
@@ -44,15 +46,6 @@ jobs:
           fi
           sudo apt-get update
           sudo apt-get install -y rclone zstd
-
-      - name: Restore database from Google Drive
-        env:
-          RCLONE_CONFIG: ${{ runner.temp }}/rclone.conf
-          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
-        run: |
-          echo "$RCLONE_CONFIG_B64" | base64 -d > "$RCLONE_CONFIG"
-          chmod 600 "$RCLONE_CONFIG"
-          bash scripts/restore_gdrive.sh
 
       - name: Resolve target month
         id: target
@@ -67,10 +60,21 @@ jobs:
           echo "month=$MONTH" >> "$GITHUB_OUTPUT"
           echo "Archiving $MONTH"
 
+      - name: Sync target month partitions from Google Drive
+        env:
+          RCLONE_CONFIG: ${{ runner.temp }}/rclone.conf
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+        run: |
+          echo "$RCLONE_CONFIG_B64" | base64 -d > "$RCLONE_CONFIG"
+          chmod 600 "$RCLONE_CONFIG"
+          bash scripts/sync_daily.sh \
+            --cache-dir "${{ runner.temp }}/daily_month" \
+            --month "${{ steps.target.outputs.month }}"
+
       - name: Build monthly bundle
         run: |
           python3 scripts/archive_month.py \
-            --db data/appstore_top30.db \
+            --daily-dir "${{ runner.temp }}/daily_month" \
             --month "${{ steps.target.outputs.month }}" \
             --out dist
 
@@ -81,7 +85,7 @@ jobs:
         run: |
           ASSET=$(ls dist/*.json.gz)
           SIZE=$(du -h "$ASSET" | cut -f1)
-          NOTES="本月全部榜单快照（App Store + Google Play，39 个国家/地区，含分类榜）。行数据为位置数组，字段顺序见文件内 columns 字段。压缩后体积 ${SIZE}。完整数据库保留在私有 Google Drive 备份中。"
+          NOTES="本月全部榜单快照（App Store + Google Play，全球 145 个国家/地区，含分类榜）。行数据为位置数组，字段顺序见文件内 columns 字段。压缩后体积 ${SIZE}。完整历史分区保留在私有 Google Drive 中。"
           gh release create "archive-${MONTH}" "$ASSET" \
             --title "榜单归档 ${MONTH}" \
             --notes "$NOTES" \

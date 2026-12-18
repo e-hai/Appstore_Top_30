@@ -21,6 +21,16 @@ const state = {
     meta: null,
   },
   currentDebugTab: "rankings",
+  detailCache: new Map(), // "${store}:${country}:${appId}" -> normalized detail
+  footprintCache: new Map(), // store -> { store, date, apps }
+  modalRequestId: 0,
+  modalApp: null,
+  modalDetail: null,
+  modalShotType: "phone",
+  modalFootprintEntries: [],
+  modalFootprintFilter: "all",
+  modalFootprintExpanded: false,
+  lightbox: { urls: [], index: 0 },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -59,6 +69,39 @@ const els = {
   debugMeta: $("debug-meta"),
   debugJsonCode: $("debug-json-code"),
   debugTabButtons: Array.from(document.querySelectorAll(".debug-tab-btn")),
+  appModal: $("app-detail-modal"),
+  appModalIcon: $("app-modal-icon"),
+  appModalName: $("app-modal-name"),
+  appModalDev: $("app-modal-dev"),
+  appModalBadges: $("app-modal-badges"),
+  appModalStoreLink: $("app-modal-store-link"),
+  appModalWebLink: $("app-modal-web-link"),
+  appModalClose: $("app-modal-close"),
+  appModalKpis: $("app-modal-kpis"),
+  appModalTrendMeta: $("app-modal-trend-meta"),
+  appModalTrend: $("app-modal-trend"),
+  appModalFootprintSummary: $("app-modal-footprint-summary"),
+  appModalFootprintTabs: $("app-modal-footprint-tabs"),
+  appModalFootprintList: $("app-modal-footprint-list"),
+  appModalFootprintExpand: $("app-modal-footprint-expand"),
+  appModalLiveStatus: $("app-modal-live-status"),
+  appModalScreenshotsSection: $("app-modal-screenshots-section"),
+  appModalShotTabs: $("app-modal-shot-tabs"),
+  appModalScreenshots: $("app-modal-screenshots"),
+  appModalDescSection: $("app-modal-desc-section"),
+  appModalSummary: $("app-modal-summary"),
+  appModalDescription: $("app-modal-description"),
+  appModalDescToggle: $("app-modal-desc-toggle"),
+  appModalNotesWrap: $("app-modal-notes-wrap"),
+  appModalReleaseNotes: $("app-modal-release-notes"),
+  appModalSpecsSection: $("app-modal-specs-section"),
+  appModalSpecs: $("app-modal-specs"),
+  lightbox: $("screenshot-lightbox"),
+  lightboxImg: $("lightbox-img"),
+  lightboxCounter: $("lightbox-counter"),
+  lightboxClose: $("lightbox-close"),
+  lightboxPrev: $("lightbox-prev"),
+  lightboxNext: $("lightbox-next"),
 };
 
 function esc(value) {
@@ -145,6 +188,10 @@ function resolveStaticApiUrl(path) {
     const country = params.get("country") || "us";
     const chart = params.get("chart") || "free";
     return `${base}/trend/${store}_${country}_${chart}.json`;
+  }
+  if (pathname === "/api/footprint") {
+    const store = params.get("store") || "app_store";
+    return `${base}/footprint/${store}.json`;
   }
   return path;
 }
@@ -359,7 +406,9 @@ function bindEvents() {
     closePublisherDrawer();
     closeDebugDrawer();
     closeIntelDrawer();
+    closeAppDetailModal();
   });
+  bindAppDetailEvents();
 
   for (const button of els.themeButtons) {
     button.addEventListener("click", () => {
@@ -769,13 +818,18 @@ function renderTable() {
     });
   });
 
-  // 点击表格行直接更新右侧趋势面板
+  // 点击表格行打开应用详情弹窗并联动右侧趋势面板
   els.tableBody.querySelectorAll("tr[data-app-id]").forEach((tr) => {
     tr.addEventListener("click", (e) => {
       if (e.target.tagName === "INPUT" || e.target.closest(".cb-cell") || e.target.classList.contains("dev-link")) return;
       els.tableBody.querySelectorAll("tr.selected").forEach((r) => r.classList.remove("selected"));
       tr.classList.add("selected");
-      updateInlineTrends([tr.dataset.appId], true, tr.dataset.appName);
+      const appId = String(tr.dataset.appId);
+      updateInlineTrends([appId], true, tr.dataset.appName);
+      const rowObj = state.rows.find((r) => String(r.app_id) === appId);
+      if (rowObj) {
+        openAppDetailModal(rowObj);
+      }
     });
   });
 }
@@ -1319,6 +1373,657 @@ async function init() {
   } finally {
     setLoading(false);
   }
+}
+
+/* =============================================================
+ * 应用详情弹窗（即时展示自有指标 + 异步补全商店官方详细资料）
+ * ============================================================= */
+function safeHttpUrl(url) {
+  return typeof url === "string" && /^https?:\/\//i.test(url) ? url : "";
+}
+
+function defaultStoreUrl(store, appId, country) {
+  const cc = encodeURIComponent((country || "us").toLowerCase());
+  const id = encodeURIComponent(String(appId || ""));
+  if (store === "play") {
+    return `https://play.google.com/store/apps/details?id=${id}&gl=${cc}`;
+  }
+  return `https://apps.apple.com/${cc}/app/id${id}`;
+}
+
+function formatFileSize(bytes) {
+  const num = Number(bytes);
+  if (!Number.isFinite(num) || num <= 0) return "";
+  if (num >= 1024 * 1024 * 1024) return `${(num / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  if (num >= 1024 * 1024) return `${(num / 1024 / 1024).toFixed(1)} MB`;
+  return `${Math.round(num / 1024)} KB`;
+}
+
+function formatDateShort(value) {
+  if (!value) return "";
+  const s = String(value);
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : s;
+}
+
+function formatCount(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(n);
+}
+
+function countryNameMap() {
+  const map = new Map();
+  if (state.meta && state.meta.regions) {
+    for (const spec of Object.values(state.meta.regions)) {
+      for (const c of (spec.countries || [])) {
+        map.set(c.code, c.name);
+      }
+    }
+  }
+  return map;
+}
+
+function bindAppDetailEvents() {
+  if (els.appModalClose) {
+    els.appModalClose.addEventListener("click", closeAppDetailModal);
+  }
+  if (els.appModalDev) {
+    els.appModalDev.addEventListener("click", () => {
+      const dev = els.appModalDev.dataset.dev;
+      if (!dev) return;
+      closeAppDetailModal();
+      showPublisherMatrix(dev);
+    });
+  }
+  if (els.appModalBadges) {
+    els.appModalBadges.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-copy-text]");
+      if (!btn) return;
+      const txt = btn.dataset.copyText || "";
+      if (!txt || !navigator.clipboard) return;
+      navigator.clipboard.writeText(txt).then(() => {
+        const orig = btn.textContent;
+        btn.textContent = "✅ 已复制";
+        setTimeout(() => { btn.textContent = orig; }, 1400);
+      });
+    });
+  }
+  if (els.appModalFootprintTabs) {
+    els.appModalFootprintTabs.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-fp-chart]");
+      if (!btn) return;
+      state.modalFootprintFilter = btn.dataset.fpChart || "all";
+      state.modalFootprintExpanded = false;
+      els.appModalFootprintTabs.querySelectorAll(".tab-btn").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+      });
+      renderModalFootprint();
+    });
+  }
+  if (els.appModalFootprintExpand) {
+    els.appModalFootprintExpand.addEventListener("click", () => {
+      state.modalFootprintExpanded = true;
+      renderModalFootprint();
+    });
+  }
+  if (els.appModalFootprintList) {
+    els.appModalFootprintList.addEventListener("click", (e) => {
+      const pill = e.target.closest(".footprint-pill[data-country]");
+      if (!pill) return;
+      navigateToFootprint(pill.dataset.country, pill.dataset.chart, pill.dataset.genreId);
+    });
+  }
+  if (els.appModalShotTabs) {
+    els.appModalShotTabs.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-shot-type]");
+      if (!btn) return;
+      state.modalShotType = btn.dataset.shotType || "phone";
+      els.appModalShotTabs.querySelectorAll(".tab-btn").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+      });
+      renderModalScreenshots();
+    });
+  }
+  if (els.appModalScreenshots) {
+    els.appModalScreenshots.addEventListener("click", (e) => {
+      const img = e.target.closest("img[data-shot-idx]");
+      if (!img) return;
+      const idx = Number(img.dataset.shotIdx || 0);
+      const urls = state.lightbox.urls || [];
+      if (urls.length) openLightbox(urls, idx);
+    });
+  }
+  if (els.appModalDescToggle) {
+    els.appModalDescToggle.addEventListener("click", () => {
+      const expanded = els.appModalDescription.classList.toggle("expanded");
+      els.appModalDescToggle.textContent = expanded ? "收起" : "展开全文";
+    });
+  }
+  if (els.lightboxClose) els.lightboxClose.addEventListener("click", closeLightbox);
+  if (els.lightboxPrev) els.lightboxPrev.addEventListener("click", () => stepLightbox(-1));
+  if (els.lightboxNext) els.lightboxNext.addEventListener("click", () => stepLightbox(1));
+  if (els.lightbox) {
+    els.lightbox.addEventListener("click", (e) => {
+      if (e.target === els.lightbox) closeLightbox();
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (els.lightbox && !els.lightbox.classList.contains("hidden")) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeLightbox();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        stepLightbox(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        stepLightbox(1);
+      }
+      return;
+    }
+    if (e.key === "Escape" && els.appModal && !els.appModal.classList.contains("hidden")) {
+      e.preventDefault();
+      closeAppDetailModal();
+    }
+  });
+}
+
+function renderModalHeader(row, detail = null) {
+  const iconUrl = safeHttpUrl((detail && detail.icon_url) || row.icon_url);
+  if (els.appModalIcon) {
+    els.appModalIcon.innerHTML = iconUrl
+      ? `<img class="app-modal-icon" src="${esc(iconUrl)}" alt="${esc(row.name || "")}">`
+      : `<span class="app-modal-icon app-modal-icon-placeholder">App</span>`;
+  }
+  if (els.appModalName) {
+    els.appModalName.textContent = (detail && detail.name) || row.name || `App ${row.app_id}`;
+  }
+  const devName = (detail && detail.developer) || row.developer || "-";
+  if (els.appModalDev) {
+    els.appModalDev.textContent = devName;
+    els.appModalDev.dataset.dev = devName === "-" ? "" : devName;
+  }
+
+  const badges = [];
+  const primaryId = String(row.app_id || "");
+  badges.push(
+    `<button type="button" class="copy-id-btn" data-copy-text="${esc(primaryId)}" title="点击复制 ID">ID: ${esc(primaryId)} 📋</button>`
+  );
+  if (detail && detail.bundle_id && detail.bundle_id !== primaryId) {
+    badges.push(
+      `<button type="button" class="copy-id-btn" data-copy-text="${esc(detail.bundle_id)}" title="点击复制 Bundle ID">${esc(detail.bundle_id)} 📋</button>`
+    );
+  }
+  const priceLabel = (detail && detail.formatted_price) || priceText(row);
+  if (priceLabel && priceLabel !== "-") {
+    badges.push(`<span class="pill-badge">${esc(priceLabel)}</span>`);
+  }
+  const ratingVal = (detail && detail.rating != null) ? detail.rating : row.rating;
+  const ratingCnt = (detail && detail.rating_count != null) ? detail.rating_count : row.rating_count;
+  if (ratingVal != null) {
+    const cntStr = formatCount(ratingCnt);
+    badges.push(`<span class="pill-badge">★ ${Number(ratingVal).toFixed(2)}${cntStr ? ` (${cntStr})` : ""}</span>`);
+  }
+  const genres = (detail && detail.genres && detail.genres.length)
+    ? detail.genres.slice(0, 2).join(" / ")
+    : (row.genre_name || "");
+  if (genres) {
+    badges.push(`<span class="pill-badge">${esc(genres)}</span>`);
+  }
+  if (detail && detail.content_rating) {
+    badges.push(`<span class="pill-badge">${esc(detail.content_rating)}</span>`);
+  }
+  if (els.appModalBadges) {
+    els.appModalBadges.innerHTML = badges.join("");
+  }
+
+  const sUrl = safeHttpUrl((detail && detail.store_url) || defaultStoreUrl(state.store, row.app_id, state.country));
+  if (els.appModalStoreLink) {
+    els.appModalStoreLink.href = sUrl || "#";
+    els.appModalStoreLink.textContent = state.store === "play" ? "▶ Google Play ↗" : " App Store ↗";
+  }
+  const wUrl = safeHttpUrl(detail && detail.seller_url);
+  if (els.appModalWebLink) {
+    els.appModalWebLink.classList.toggle("hidden", !wUrl);
+    if (wUrl) els.appModalWebLink.href = wUrl;
+  }
+}
+
+function renderModalKpis(row) {
+  if (!els.appModalKpis) return;
+  const cards = [
+    { label: "今日排名", val: `#${row.curr_rank ?? "-"}`, extra: badgeFor(row) },
+    { label: "昨日排名", val: row.prev_rank != null ? `#${row.prev_rank}` : "-" },
+    { label: "30 天均排名", val: row.avg_rank != null ? `#${row.avg_rank}` : "-" },
+    { label: "波动率 (σ)", val: row.std_dev != null ? String(row.std_dev) : "-" },
+    { label: "夏普比率", val: row.sharpe_ratio != null ? String(row.sharpe_ratio) : "-" },
+    {
+      label: "量化评级",
+      val: row.quant_rating || "-",
+      sub: row.quant_window_days ? `观测 ${row.quant_window_days} 天` : "",
+    },
+  ];
+  els.appModalKpis.innerHTML = cards.map((c) => `
+    <div class="modal-kpi-card">
+      <div class="modal-kpi-label">${esc(c.label)}</div>
+      <div class="modal-kpi-val">${c.val === row.quant_rating ? esc(c.val) : esc(c.val)} ${c.extra || ""}</div>
+      ${c.sub ? `<div class="modal-kpi-sub">${esc(c.sub)}</div>` : ""}
+    </div>
+  `).join("");
+}
+
+function renderModalFootprint() {
+  if (!els.appModalFootprintList || !els.appModalFootprintSummary) return;
+  const entries = state.modalFootprintEntries || [];
+  if (!entries.length) {
+    els.appModalFootprintSummary.textContent = "今日暂无其他国家 Top 30 上榜记录";
+    els.appModalFootprintList.innerHTML = '<div class="modal-empty-inline">仅在当前视图有记录或暂未索引</div>';
+    if (els.appModalFootprintExpand) els.appModalFootprintExpand.classList.add("hidden");
+    return;
+  }
+
+  const distinctCountries = new Set(entries.map((e) => e[0])).size;
+  els.appModalFootprintSummary.textContent = `今日共打入全球 ${distinctCountries} 个国家/地区、${entries.length} 个总榜/游戏榜`;
+
+  const filter = state.modalFootprintFilter || "all";
+  const filtered = filter === "all" ? entries : entries.filter((e) => e[1] === filter);
+  if (!filtered.length) {
+    els.appModalFootprintList.innerHTML = '<div class="modal-empty-inline">该榜单类型下暂无全球上榜记录</div>';
+    if (els.appModalFootprintExpand) els.appModalFootprintExpand.classList.add("hidden");
+    return;
+  }
+
+  const limit = state.modalFootprintExpanded ? filtered.length : 24;
+  const visible = filtered.slice(0, limit);
+  const cMap = countryNameMap();
+  const chartNames = (state.meta && state.meta.charts) || { free: "免费", grossing: "畅销", paid: "付费" };
+
+  els.appModalFootprintList.innerHTML = visible.map(([cc, chart, genreId, rank]) => {
+    const cLabel = cMap.get(cc) || cc.toUpperCase();
+    const chartLabel = chartNames[chart] || chart;
+    const isGame = genreId === "6014" || genreId === "GAME";
+    return `
+      <button type="button" class="footprint-pill" data-country="${esc(cc)}" data-chart="${esc(chart)}" data-genre-id="${esc(genreId)}" title="点击跳转至 ${esc(cLabel)} ${esc(chartLabel)}">
+        <span class="fp-rank">#${rank}</span>
+        <span class="fp-country">${esc(cLabel)}</span>
+        <span class="fp-chart">${esc(chartLabel)}${isGame ? "·游戏" : ""}</span>
+      </button>`;
+  }).join("");
+
+  if (els.appModalFootprintExpand) {
+    const remaining = filtered.length - visible.length;
+    els.appModalFootprintExpand.classList.toggle("hidden", remaining <= 0);
+    if (remaining > 0) {
+      els.appModalFootprintExpand.textContent = `展开全部 (${filtered.length} 个榜单)`;
+    }
+  }
+}
+
+async function navigateToFootprint(country, chart, genreId) {
+  let targetRegion = state.region;
+  if (state.meta && state.meta.regions) {
+    for (const [regKey, spec] of Object.entries(state.meta.regions)) {
+      if ((spec.countries || []).some((c) => c.code === country)) {
+        targetRegion = regKey;
+        break;
+      }
+    }
+  }
+  closeAppDetailModal();
+  clearSelections();
+  state.region = targetRegion;
+  populateRegionSelect();
+  populateCountrySelect();
+  state.country = country;
+  els.country.value = country;
+  state.chart = chart;
+  els.chart.value = chart;
+  state.category = (genreId === "6014" || genreId === "GAME") ? "games" : "";
+  state.subcategory = "";
+  populateCategorySelect();
+  populateSubcategorySelect();
+  await refresh();
+}
+
+function renderModalScreenshots() {
+  const detail = state.modalDetail;
+  if (!detail || !els.appModalScreenshotsSection || !els.appModalScreenshots) return;
+  const phoneShots = (detail.screenshots || []).map(safeHttpUrl).filter(Boolean);
+  const ipadShots = (detail.ipad_screenshots || []).map(safeHttpUrl).filter(Boolean);
+
+  if (!phoneShots.length && !ipadShots.length) {
+    els.appModalScreenshotsSection.classList.add("hidden");
+    return;
+  }
+
+  if (els.appModalShotTabs) {
+    const hasBoth = phoneShots.length > 0 && ipadShots.length > 0;
+    els.appModalShotTabs.classList.toggle("hidden", !hasBoth);
+    if (!hasBoth) {
+      state.modalShotType = phoneShots.length > 0 ? "phone" : "ipad";
+    }
+  }
+
+  const activeShots = state.modalShotType === "ipad" && ipadShots.length ? ipadShots : phoneShots;
+  state.lightbox.urls = activeShots;
+  els.appModalScreenshotsSection.classList.remove("hidden");
+  els.appModalScreenshots.innerHTML = activeShots.map((url, idx) => `
+    <img class="modal-screenshot-thumb" src="${esc(url)}" data-shot-idx="${idx}" loading="lazy" alt="应用截图 ${idx + 1}">
+  `).join("");
+}
+
+function renderModalDetailBody(row, detail) {
+  state.modalDetail = detail;
+  renderModalHeader(row, detail);
+
+  if (els.appModalLiveStatus) {
+    if (detail && detail._static_play_limited) {
+      els.appModalLiveStatus.className = "modal-live-status info";
+      els.appModalLiveStatus.innerHTML = `💡 线上纯静态模式受 Google Play 浏览器跨域策略限制，暂不直连抓取截图与更新日志（本地运行 <code>dashboard</code> 可实时抓取）。已展示完整自有榜单、量化、走势与全球分布，可点击右上角 <strong>▶ Google Play ↗</strong> 直达官方商店。`;
+      els.appModalLiveStatus.classList.remove("hidden");
+    } else if (detail && detail._error) {
+      els.appModalLiveStatus.className = "modal-live-status warn";
+      els.appModalLiveStatus.textContent = `⚠️ 商店实时资料拉取失败（${detail._error}），以下展示本地已有榜单与量化数据。`;
+      els.appModalLiveStatus.classList.remove("hidden");
+    } else {
+      els.appModalLiveStatus.classList.add("hidden");
+    }
+  }
+
+  state.modalShotType = "phone";
+  if (els.appModalShotTabs) {
+    els.appModalShotTabs.querySelectorAll(".tab-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.shotType === "phone");
+    });
+  }
+  renderModalScreenshots();
+
+  const summary = detail && detail.summary ? String(detail.summary).trim() : "";
+  const desc = detail && detail.description ? String(detail.description).trim() : "";
+  const notes = detail && detail.release_notes ? String(detail.release_notes).trim() : "";
+  if (els.appModalDescSection) {
+    const hasDescContent = Boolean(summary || desc || notes);
+    els.appModalDescSection.classList.toggle("hidden", !hasDescContent);
+    if (els.appModalSummary) {
+      els.appModalSummary.classList.toggle("hidden", !summary);
+      els.appModalSummary.textContent = summary;
+    }
+    if (els.appModalDescription) {
+      els.appModalDescription.classList.remove("expanded");
+      els.appModalDescription.textContent = desc;
+    }
+    if (els.appModalDescToggle) {
+      const longDesc = desc.length > 260 || desc.split("\n").length > 6;
+      els.appModalDescToggle.classList.toggle("hidden", !longDesc);
+      els.appModalDescToggle.textContent = "展开全文";
+    }
+    if (els.appModalNotesWrap && els.appModalReleaseNotes) {
+      els.appModalNotesWrap.classList.toggle("hidden", !notes);
+      els.appModalReleaseNotes.textContent = notes;
+    }
+  }
+
+  if (els.appModalSpecsSection && els.appModalSpecs && detail && !detail._error && !detail._static_play_limited) {
+    const langs = Array.isArray(detail.languages) ? detail.languages : [];
+    const langText = langs.length
+      ? (langs.length > 12 ? `${langs.slice(0, 12).join(" · ")} +${langs.length - 12} 种` : langs.join(" · "))
+      : "";
+    const specs = [
+      ["当前版本", detail.version],
+      ["包体大小", formatFileSize(detail.file_size_bytes)],
+      ["最近更新", formatDateShort(detail.updated_at)],
+      ["首次发布", formatDateShort(detail.release_date)],
+      ["包名 / Bundle ID", detail.bundle_id],
+      ["分类标签", Array.isArray(detail.genres) ? detail.genres.join(" / ") : ""],
+      ["年龄分级", detail.content_rating],
+      ["最低系统要求", detail.min_os],
+      ["安装量区间", detail.installs],
+      ["内购价格区间", detail.iap_range],
+      ["广告声明", detail.ad_supported === true ? "含广告" : (detail.ad_supported === false ? "无广告" : "")],
+      ["支持语言", langText],
+      ["联系邮箱", detail.developer_email],
+    ].filter(([, val]) => val !== null && val !== undefined && String(val).trim() !== "");
+
+    els.appModalSpecsSection.classList.toggle("hidden", specs.length === 0);
+    els.appModalSpecs.innerHTML = specs.map(([label, val]) => `
+      <div class="spec-item">
+        <div class="spec-label">${esc(label)}</div>
+        <div class="spec-value" title="${esc(String(val))}">${esc(String(val))}</div>
+      </div>
+    `).join("");
+  } else if (els.appModalSpecsSection) {
+    els.appModalSpecsSection.classList.add("hidden");
+  }
+}
+
+async function fetchLiveStoreDetail(store, appId, country) {
+  const cc = (country || "us").toLowerCase();
+  const cacheKey = `${store}:${cc}:${appId}`;
+  if (state.detailCache.has(cacheKey)) {
+    return state.detailCache.get(cacheKey);
+  }
+
+  let normalized;
+  if (store === "app_store") {
+    let url = `https://itunes.apple.com/lookup?id=${encodeURIComponent(appId)}&country=${encodeURIComponent(cc)}`;
+    let resp = await fetch(url);
+    if (!resp.ok) throw new Error(`iTunes HTTP ${resp.status}`);
+    let data = await resp.json();
+    if ((!data.results || !data.results.length) && cc !== "us") {
+      resp = await fetch(`https://itunes.apple.com/lookup?id=${encodeURIComponent(appId)}&country=us`);
+      if (resp.ok) data = await resp.json();
+    }
+    const item = data.results && data.results[0];
+    if (!item) throw new Error("App Store 暂未返回该应用详情");
+
+    const genres = Array.isArray(item.genres)
+      ? item.genres
+      : (item.primaryGenreName ? [item.primaryGenreName] : []);
+    normalized = {
+      store: "app_store",
+      app_id: String(appId),
+      bundle_id: item.bundleId || "",
+      name: item.trackName || "",
+      developer: item.artistName || "",
+      icon_url: item.artworkUrl512 || item.artworkUrl100 || "",
+      description: item.description || "",
+      release_notes: item.releaseNotes || "",
+      version: item.version || "",
+      release_date: item.releaseDate || "",
+      updated_at: item.currentVersionReleaseDate || item.releaseDate || "",
+      file_size_bytes: item.fileSizeBytes || "",
+      genres,
+      content_rating: item.contentAdvisoryRating || item.trackContentRating || "",
+      min_os: item.minimumOsVersion ? `iOS ${item.minimumOsVersion}+` : "",
+      languages: Array.isArray(item.languageCodesISO2A) ? item.languageCodesISO2A : [],
+      screenshots: Array.isArray(item.screenshotUrls) ? item.screenshotUrls : [],
+      ipad_screenshots: Array.isArray(item.ipadScreenshotUrls) ? item.ipadScreenshotUrls : [],
+      seller_url: item.sellerUrl || "",
+      store_url: item.trackViewUrl || defaultStoreUrl("app_store", appId, cc),
+      rating: item.averageUserRating ?? null,
+      rating_count: item.userRatingCount ?? null,
+      formatted_price: item.formattedPrice || "",
+    };
+  } else {
+    const proxyBase = (typeof window.PLAY_DETAIL_PROXY_URL === "string" && window.PLAY_DETAIL_PROXY_URL)
+      || localStorage.getItem("play-detail-proxy")
+      || "";
+    if (isStaticHosting() && !proxyBase) {
+      normalized = { _static_play_limited: true };
+    } else {
+      const endpoint = proxyBase
+        ? `${proxyBase.replace(/\/$/, "")}?app_id=${encodeURIComponent(appId)}&country=${encodeURIComponent(cc)}`
+        : `/api/app-detail?store=play&app_id=${encodeURIComponent(appId)}&country=${encodeURIComponent(cc)}`;
+      const resp = await fetch(endpoint);
+      const data = await resp.json();
+      if (!resp.ok || data.error) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      normalized = data;
+    }
+  }
+
+  state.detailCache.set(cacheKey, normalized);
+  return normalized;
+}
+
+async function loadModalTrend(row, reqId) {
+  if (!els.appModalTrend) return;
+  els.appModalTrend.innerHTML = '<div class="modal-empty-inline">正在加载历史走势...</div>';
+  try {
+    const url =
+      `/api/trend?app_id=${encodeURIComponent(row.app_id)}&app_ids=${encodeURIComponent(row.app_id)}` +
+      `&country=${encodeURIComponent(state.country || "us")}` +
+      `&chart=${encodeURIComponent(state.chart || "free")}` +
+      `&store=${encodeURIComponent(state.store || "app_store")}` +
+      filterParams();
+    const data = await api(url);
+    if (reqId !== state.modalRequestId) return;
+    const countryLabel = countryNameMap().get(state.country) || (state.country || "").toUpperCase();
+    const chartLabel = (state.meta && state.meta.charts && state.meta.charts[state.chart]) || state.chart;
+    if (els.appModalTrendMeta) {
+      els.appModalTrendMeta.textContent = `${countryLabel} · ${chartLabel}`;
+    }
+    const fallbackMap = new Map([[String(row.app_id), row.name || `App ${row.app_id}`]]);
+    renderMultiTrendChart(data, [String(row.app_id)], els.appModalTrend, fallbackMap);
+  } catch (err) {
+    if (reqId !== state.modalRequestId) return;
+    els.appModalTrend.innerHTML = '<div class="modal-empty-inline">暂无该榜历史走势数据</div>';
+  }
+}
+
+async function loadModalFootprint(row, reqId) {
+  if (!els.appModalFootprintList || !els.appModalFootprintSummary) return;
+  els.appModalFootprintSummary.textContent = "正在索引全球 145 国上榜记录...";
+  els.appModalFootprintList.innerHTML = '<div class="modal-empty-inline">加载中...</div>';
+  try {
+    let entries = [];
+    if (isStaticHosting()) {
+      let fpData = state.footprintCache.get(state.store);
+      if (!fpData) {
+        fpData = await api(`/api/footprint?store=${encodeURIComponent(state.store)}`);
+        state.footprintCache.set(state.store, fpData);
+      }
+      entries = (fpData && fpData.apps && fpData.apps[String(row.app_id)]) || [];
+    } else {
+      const fpData = await api(
+        `/api/app-footprint?store=${encodeURIComponent(state.store)}` +
+        `&date=${encodeURIComponent(state.date)}` +
+        `&app_id=${encodeURIComponent(row.app_id)}`
+      );
+      entries = fpData.entries || [];
+    }
+    if (reqId !== state.modalRequestId) return;
+    state.modalFootprintEntries = entries;
+    renderModalFootprint();
+  } catch (err) {
+    if (reqId !== state.modalRequestId) return;
+    state.modalFootprintEntries = [];
+    renderModalFootprint();
+  }
+}
+
+async function loadModalLiveDetail(row, reqId) {
+  if (els.appModalLiveStatus) {
+    els.appModalLiveStatus.className = "modal-live-status info";
+    els.appModalLiveStatus.textContent = `⏳ 正在从 ${storeName()} 官方实时获取应用截图、完整介绍与技术规格...`;
+    els.appModalLiveStatus.classList.remove("hidden");
+  }
+  try {
+    const detail = await fetchLiveStoreDetail(state.store, String(row.app_id), state.country);
+    if (reqId !== state.modalRequestId) return;
+    renderModalDetailBody(row, detail);
+  } catch (err) {
+    if (reqId !== state.modalRequestId) return;
+    renderModalDetailBody(row, { _error: err.message || String(err) });
+  }
+}
+
+function openAppDetailModal(row) {
+  if (!els.appModal || !row) return;
+  state.modalRequestId += 1;
+  const reqId = state.modalRequestId;
+  state.modalApp = row;
+  state.modalDetail = null;
+  state.modalFootprintEntries = [];
+  state.modalFootprintFilter = "all";
+  state.modalFootprintExpanded = false;
+  if (els.appModalFootprintTabs) {
+    els.appModalFootprintTabs.querySelectorAll(".tab-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.fpChart === "all");
+    });
+  }
+
+  renderModalHeader(row, null);
+  renderModalKpis(row);
+  if (els.appModalScreenshotsSection) els.appModalScreenshotsSection.classList.add("hidden");
+  if (els.appModalDescSection) els.appModalDescSection.classList.add("hidden");
+  if (els.appModalSpecsSection) els.appModalSpecsSection.classList.add("hidden");
+
+  els.appModal.classList.remove("hidden");
+  els.appModal.setAttribute("aria-hidden", "false");
+  els.drawerMask.classList.remove("hidden");
+  document.body.classList.add("modal-open");
+  const modalBody = els.appModal.querySelector(".app-modal-body");
+  if (modalBody) modalBody.scrollTop = 0;
+
+  // 3 路异步并发加载，互不阻塞
+  loadModalTrend(row, reqId);
+  loadModalFootprint(row, reqId);
+  loadModalLiveDetail(row, reqId);
+}
+
+function closeAppDetailModal() {
+  closeLightbox();
+  if (!els.appModal) return;
+  state.modalRequestId += 1;
+  els.appModal.classList.add("hidden");
+  els.appModal.setAttribute("aria-hidden", "true");
+  document.body.classList.remove("modal-open");
+  const anyDrawerOpen =
+    (els.pubDrawer && els.pubDrawer.classList.contains("open")) ||
+    (els.debugDrawer && els.debugDrawer.classList.contains("open")) ||
+    (document.getElementById("intel-drawer") && document.getElementById("intel-drawer").classList.contains("open"));
+  if (!anyDrawerOpen) {
+    els.drawerMask.classList.add("hidden");
+  }
+}
+
+function openLightbox(urls, index = 0) {
+  if (!els.lightbox || !urls.length) return;
+  state.lightbox = { urls, index: Math.max(0, Math.min(urls.length - 1, index)) };
+  updateLightboxView();
+  els.lightbox.classList.remove("hidden");
+  els.lightbox.setAttribute("aria-hidden", "false");
+}
+
+function stepLightbox(delta) {
+  const urls = state.lightbox.urls || [];
+  if (!urls.length) return;
+  state.lightbox.index = (state.lightbox.index + delta + urls.length) % urls.length;
+  updateLightboxView();
+}
+
+function updateLightboxView() {
+  const { urls, index } = state.lightbox;
+  if (!urls.length || !els.lightboxImg) return;
+  els.lightboxImg.src = urls[index];
+  if (els.lightboxCounter) {
+    els.lightboxCounter.textContent = `${index + 1} / ${urls.length}`;
+  }
+  const single = urls.length <= 1;
+  if (els.lightboxPrev) els.lightboxPrev.classList.toggle("hidden", single);
+  if (els.lightboxNext) els.lightboxNext.classList.toggle("hidden", single);
+}
+
+function closeLightbox() {
+  if (!els.lightbox) return;
+  els.lightbox.classList.add("hidden");
+  els.lightbox.setAttribute("aria-hidden", "true");
+  if (els.lightboxImg) els.lightboxImg.src = "";
 }
 
 document.addEventListener("DOMContentLoaded", init);

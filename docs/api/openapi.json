@@ -316,6 +316,30 @@
           }
         }
       }
+    },
+    "/api/footprint/{store}.json": {
+      "get": {
+        "summary": "获取最新一天全部应用在全球 145 个国家/地区的上榜分布索引",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "app_store",
+                "play"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回按 app_id 索引的 [country, chart, genre_id, rank] 上榜元组列表"
+          }
+        }
+      }
     }
   }
 }

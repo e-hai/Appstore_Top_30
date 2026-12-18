@@ -239,6 +239,101 @@
     </div>
   </div>
 
+  <!-- 应用详情居中大弹窗 -->
+  <div id="app-detail-modal" class="app-modal hidden" role="dialog" aria-modal="true" aria-labelledby="app-modal-name" aria-hidden="true">
+    <div class="app-modal-header">
+      <div class="app-modal-hero">
+        <div id="app-modal-icon" class="app-modal-icon-wrap"></div>
+        <div class="app-modal-title-block">
+          <h2 id="app-modal-name" class="app-modal-name"></h2>
+          <div class="app-modal-subrow">
+            <a id="app-modal-dev" class="app-modal-dev dev-link" href="javascript:void(0)"></a>
+          </div>
+          <div id="app-modal-badges" class="app-modal-badges"></div>
+        </div>
+      </div>
+      <div class="app-modal-actions">
+        <a id="app-modal-store-link" class="btn-primary btn-sm" href="#" target="_blank" rel="noopener noreferrer">🏪 商店主页 ↗</a>
+        <a id="app-modal-web-link" class="btn-secondary btn-sm hidden" href="#" target="_blank" rel="noopener noreferrer">🌐 官网 ↗</a>
+        <button type="button" id="app-modal-close" class="icon-button" aria-label="关闭应用详情" title="关闭 (Esc)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="app-modal-body">
+      <section class="modal-section">
+        <div class="modal-section-title">📊 榜单表现与 30 天量化指标</div>
+        <div id="app-modal-kpis" class="modal-kpi-grid"></div>
+      </section>
+
+      <section id="app-modal-trend-section" class="modal-section">
+        <div class="modal-section-head">
+          <div class="modal-section-title">📈 本榜历史排位走势</div>
+          <span id="app-modal-trend-meta" class="modal-section-sub"></span>
+        </div>
+        <div id="app-modal-trend" class="trends-chart"></div>
+      </section>
+
+      <section id="app-modal-footprint-section" class="modal-section">
+        <div class="modal-section-head">
+          <div>
+            <div class="modal-section-title">🌍 全球 145 国上榜分布</div>
+            <div id="app-modal-footprint-summary" class="modal-section-sub"></div>
+          </div>
+          <div id="app-modal-footprint-tabs" class="view-tabs">
+            <button type="button" class="tab-btn active" data-fp-chart="all">全部</button>
+            <button type="button" class="tab-btn" data-fp-chart="free">免费</button>
+            <button type="button" class="tab-btn" data-fp-chart="grossing">畅销</button>
+            <button type="button" class="tab-btn" data-fp-chart="paid">付费</button>
+          </div>
+        </div>
+        <div id="app-modal-footprint-list" class="footprint-pills"></div>
+        <button type="button" id="app-modal-footprint-expand" class="btn-secondary btn-sm hidden" style="margin-top:10px;">展开全部</button>
+      </section>
+
+      <div id="app-modal-live-status" class="modal-live-status hidden"></div>
+
+      <section id="app-modal-screenshots-section" class="modal-section hidden">
+        <div class="modal-section-head">
+          <div class="modal-section-title">📸 官方预览截图（点击放大）</div>
+          <div id="app-modal-shot-tabs" class="view-tabs hidden">
+            <button type="button" class="tab-btn active" data-shot-type="phone">iPhone</button>
+            <button type="button" class="tab-btn" data-shot-type="ipad">iPad</button>
+          </div>
+        </div>
+        <div id="app-modal-screenshots" class="screenshots-strip"></div>
+      </section>
+
+      <section id="app-modal-desc-section" class="modal-section hidden">
+        <div class="modal-section-title">📝 应用介绍与更新日志</div>
+        <p id="app-modal-summary" class="modal-summary hidden"></p>
+        <div id="app-modal-description" class="modal-description"></div>
+        <button type="button" id="app-modal-desc-toggle" class="btn-secondary btn-sm hidden" style="margin-top:8px;">展开全文</button>
+        <div id="app-modal-notes-wrap" class="modal-notes-wrap hidden">
+          <div class="modal-notes-title">🆕 最新版本更新日志</div>
+          <div id="app-modal-release-notes" class="modal-release-notes"></div>
+        </div>
+      </section>
+
+      <section id="app-modal-specs-section" class="modal-section hidden">
+        <div class="modal-section-title">⚙️ 全量技术规格</div>
+        <div id="app-modal-specs" class="specs-grid"></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- 截图全屏放大灯箱 -->
+  <div id="screenshot-lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-hidden="true">
+    <button type="button" id="lightbox-close" class="icon-button lightbox-close" aria-label="关闭大图" title="关闭 (Esc)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+    </button>
+    <button type="button" id="lightbox-prev" class="lightbox-nav lightbox-prev" aria-label="上一张">‹</button>
+    <img id="lightbox-img" class="lightbox-img" src="" alt="应用截图大图">
+    <button type="button" id="lightbox-next" class="lightbox-nav lightbox-next" aria-label="下一张">›</button>
+    <div id="lightbox-counter" class="lightbox-counter"></div>
+  </div>
+
   <div id="drawer-mask" class="drawer-mask hidden"></div>
 
   <script src="./static/app.js"></script>

@@ -5,8 +5,9 @@ embed the ranked app list as JSON inside AF_initDataCallback script blocks, so
 we parse those blocks and keep the order shown by Google as the official rank.
 """
 
-import json
+import html
 import http.cookiejar
+import json
 import logging
 import random
 import re
@@ -560,3 +561,113 @@ def fetch_day(
             conn.close()
 
     return stats
+
+
+_TAG_RE = re.compile(r"<[^>]+>")
+_BR_RE = re.compile(r"<(?:br\s*/?|/p\s*)>", re.IGNORECASE)
+_MULTI_NL_RE = re.compile(r"\n{3,}")
+
+
+def _clean_play_html(raw: str | None) -> str:
+    """Convert Play Store description HTML fragments to clean plain text."""
+    if not raw or not isinstance(raw, str):
+        return ""
+    text = _BR_RE.sub("\n", raw)
+    text = _TAG_RE.sub("", text)
+    text = html.unescape(text)
+    lines = [line.rstrip() for line in text.splitlines()]
+    return _MULTI_NL_RE.sub("\n\n", "\n".join(lines)).strip()
+
+
+def _extract_play_genres(raw_genres) -> list[str]:
+    """Extract readable genre names from Play ds:5 meta[79]."""
+    out: list[str] = []
+    if not isinstance(raw_genres, list):
+        return out
+    for group in raw_genres:
+        if isinstance(group, list):
+            for entry in group:
+                if isinstance(entry, list) and entry and isinstance(entry[0], str):
+                    name = entry[0].strip()
+                    if name and name not in out:
+                        out.append(name)
+                elif isinstance(entry, str) and entry.strip():
+                    # Ignore raw uppercase ID if we already have display name
+                    continue
+    return out
+
+
+def parse_app_detail(parsed: dict, package_name: str, country: str = "us") -> dict:
+    """Parse Google Play Store app details from AF_initDataCallback blocks."""
+    cc = (country or "us").lower()
+    lang = config.play_language(cc)
+    store_url = (
+        f"https://play.google.com/store/apps/details"
+        f"?id={urllib.parse.quote(package_name)}&hl={lang}&gl={cc}"
+    )
+
+    ds5 = parsed.get("ds:5")
+    meta = _path_get(ds5, [1, 2]) if isinstance(ds5, list) else None
+    if not isinstance(meta, list):
+        raise FetchError(f"app details not found for {package_name} ({cc})")
+
+    screenshots: list[str] = []
+    raw_shots = _path_get(meta, [78, 0])
+    if isinstance(raw_shots, list):
+        for item in raw_shots:
+            url = _path_get(item, [3, 2])
+            if isinstance(url, str) and url.startswith("http") and url not in screenshots:
+                screenshots.append(url)
+
+    min_sdk_ver = _path_get(meta, [140, 1, 1, 0, 0, 1])
+    min_os = f"Android {min_sdk_ver}+" if min_sdk_ver else None
+
+    rating_val = _path_get(meta, [51, 0, 1])
+    rating_count_val = _path_get(meta, [51, 2, 1])
+
+    return {
+        "store": "play",
+        "app_id": package_name,
+        "bundle_id": package_name,
+        "name": _path_get(meta, [0, 0]) or package_name,
+        "developer": _path_get(meta, [37, 0]) or _path_get(meta, [68, 0]),
+        "icon_url": _path_get(meta, [95, 0, 3, 2]),
+        "summary": _clean_play_html(_path_get(meta, [73, 0, 1])),
+        "description": _clean_play_html(_path_get(meta, [72, 0, 1])),
+        "release_notes": _clean_play_html(_path_get(meta, [144, 1, 1])),
+        "screenshots": screenshots,
+        "ipad_screenshots": [],
+        "version": _path_get(meta, [140, 0, 0, 0]),
+        "updated_at": _path_get(meta, [145, 0, 0]),
+        "release_date": _path_get(meta, [10, 0]),
+        "installs": _path_get(meta, [13, 0]),
+        "real_installs": _path_get(meta, [13, 2]),
+        "content_rating": _path_get(meta, [9, 0]),
+        "iap_range": _path_get(meta, [19, 0]),
+        "ad_supported": bool(_path_get(meta, [48, 0])),
+        "genres": _extract_play_genres(_path_get(meta, [79])),
+        "min_os": min_os,
+        "rating": round(float(rating_val), 2) if rating_val is not None else None,
+        "rating_count": int(rating_count_val) if rating_count_val is not None else None,
+        "seller_url": _path_get(meta, [69, 0, 5, 2]),
+        "developer_email": _path_get(meta, [69, 1, 0]),
+        "store_url": store_url,
+    }
+
+
+def fetch_app_detail(package_name: str, country: str = "us") -> dict:
+    """Fetch live Google Play Store app details for a single package."""
+    cc = (country or "us").lower()
+    lang = config.play_language(cc)
+    url = (
+        f"https://play.google.com/store/apps/details"
+        f"?id={urllib.parse.quote(package_name)}&hl={lang}&gl={cc}"
+    )
+    html_text = _http_get_text(
+        url,
+        timeout=15,
+        retries=2,
+        accept_language=_accept_language(cc),
+    )
+    parsed = parse_page(html_text)
+    return parse_app_detail(parsed, package_name, country=cc)

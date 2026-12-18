@@ -500,9 +500,43 @@ def generate_openapi_spec(base_url: str = "https://e-hai.github.io/Appstore_Top_
                         }
                     }
                 }
+            },
+            "/api/footprint/{store}.json": {
+                "get": {
+                    "summary": "获取最新一天全部应用在全球 145 个国家/地区的上榜分布索引",
+                    "parameters": [
+                        {"name": "store", "in": "path", "required": True, "schema": {"type": "string", "enum": ["app_store", "play"]}}
+                    ],
+                    "responses": {
+                        "200": {
+                            "description": "返回按 app_id 索引的 [country, chart, genre_id, rank] 上榜元组列表"
+                        }
+                    }
+                }
             }
         }
     }
+
+
+def generate_footprint_json(
+    day_map: dict[tuple[str, str, str], list[dict]],
+    store: str,
+    date: str,
+) -> dict:
+    """Build a compact per-app global footprint index `[country, chart, genre_id, rank]`."""
+    allowed_genres = {"all", "GAME"} if store == "play" else {config.GENRE_ROOT_ID, config.GAMES_GENRE_ID}
+    apps: dict[str, list[list]] = {}
+    for (country, chart_type, genre_id), rows in day_map.items():
+        if genre_id not in allowed_genres:
+            continue
+        for row in rows:
+            aid = str(row["app_id"])
+            apps.setdefault(aid, []).append(
+                [country, chart_type, str(genre_id), int(row["rank_no"])]
+            )
+    for entries in apps.values():
+        entries.sort(key=lambda e: (e[3], e[0], e[1], e[2]))
+    return {"store": store, "date": date, "apps": apps}
 
 
 def generate_meta_json(conn: sqlite3.Connection, date: str | None, store: str) -> dict:
@@ -860,6 +894,21 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0, keep_
         for date in recent_dates:
             for store in ["app_store", "play"]:
                 cached_days[(date, store)] = load_all_rankings_for_date(conn, date, store)
+
+        # Export compact latest-day global footprint index for instant app-detail lookup
+        footprint_dir = api_dir / "footprint"
+        footprint_dir.mkdir(exist_ok=True)
+        for store in ("app_store", "play"):
+            fp_date = next(
+                (d for d in reversed(recent_dates) if cached_days.get((d, store))),
+                max(recent_dates) if recent_dates else "",
+            )
+            if fp_date:
+                fp_payload = generate_footprint_json(cached_days.get((fp_date, store), {}), store, fp_date)
+                (footprint_dir / f"{store}.json").write_text(
+                    json.dumps(fp_payload, ensure_ascii=False, separators=(",", ":")),
+                    encoding="utf-8",
+                )
 
         # Day-over-day comparison prefers the newest published snapshot on disk
         # (that is what visitors and crawlers last saw) and falls back to the

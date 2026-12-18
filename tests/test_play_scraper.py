@@ -185,6 +185,52 @@ class PlayScraperTest(unittest.TestCase):
         self.assertEqual(play_scraper._parse_price("1.299,50 €"), (1299.5, None))
         self.assertEqual(play_scraper._parse_price("¥1,200"), (1200.0, None))
 
+    def test_parse_app_detail_extracts_rich_metadata(self):
+        meta = [None] * 150
+        meta[0] = ["ChatGPT"]
+        meta[9] = ["Teen"]
+        meta[10] = ["Jul 21, 2023"]
+        meta[13] = ["1,000,000,000+", 1000000000, 1801566806, "1B+"]
+        meta[19] = ["$5.00 - $500.00 per item"]
+        meta[37] = ["OpenAI"]
+        meta[48] = ["Contains ads"]
+        meta[51] = [["4.8", 4.786], None, ["72M", 72255253]]
+        meta[69] = [[None, None, None, None, None, [None, None, "https://openai.com"]], ["support@openai.com"]]
+        meta[72] = [[None, "Official ChatGPT app<br>Line two &amp; more"]]
+        meta[73] = [[None, "AI assistant"]]
+        meta[78] = [[[None, 2, [1920, 1080], [None, None, "https://play-lh.googleusercontent.com/shot1"]]]]
+        meta[79] = [[["Productivity", None, "PRODUCTIVITY"]]]
+        meta[95] = [[None, 2, [512, 512], [None, None, "https://play-lh.googleusercontent.com/icon"]]]
+        meta[140] = [[["1.2026.342"]], [[[37]], [[[25, "7.1"]]]]]
+        meta[144] = [None, [None, "Bug fixes<br/>Faster responses"]]
+        meta[145] = [["Dec 12, 2026"]]
+
+        detail = play_scraper.parse_app_detail({"ds:5": [None, [None, None, meta]]}, "com.openai.chatgpt", country="sa")
+        self.assertEqual(detail["name"], "ChatGPT")
+        self.assertEqual(detail["developer"], "OpenAI")
+        self.assertEqual(detail["icon_url"], "https://play-lh.googleusercontent.com/icon")
+        self.assertEqual(detail["version"], "1.2026.342")
+        self.assertEqual(detail["min_os"], "Android 7.1+")
+        self.assertEqual(detail["installs"], "1,000,000,000+")
+        self.assertEqual(detail["iap_range"], "$5.00 - $500.00 per item")
+        self.assertTrue(detail["ad_supported"])
+        self.assertEqual(detail["content_rating"], "Teen")
+        self.assertEqual(detail["rating"], 4.79)
+        self.assertEqual(detail["rating_count"], 72255253)
+        self.assertEqual(detail["genres"], ["Productivity"])
+        self.assertEqual(detail["screenshots"], ["https://play-lh.googleusercontent.com/shot1"])
+        self.assertEqual(detail["description"], "Official ChatGPT app\nLine two & more")
+        self.assertEqual(detail["release_notes"], "Bug fixes\nFaster responses")
+        self.assertIn("hl=ar&gl=sa", detail["store_url"])
+
+        # Missing optional slots should not raise
+        sparse_meta = [None] * 80
+        sparse_meta[0] = ["Minimal"]
+        sparse = play_scraper.parse_app_detail({"ds:5": [None, [None, None, sparse_meta]]}, "com.minimal", country="us")
+        self.assertEqual(sparse["name"], "Minimal")
+        self.assertEqual(sparse["screenshots"], [])
+        self.assertFalse(sparse["ad_supported"])
+
 
 if __name__ == "__main__":
     unittest.main()

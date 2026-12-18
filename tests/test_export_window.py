@@ -335,6 +335,42 @@ class ExportWindowIntegrationTest(unittest.TestCase):
             self.assertIn("2026-12-17", by_date)
             self.assertEqual(by_date["2026-12-11"]["snapshots"], 11121)
 
+    def test_export_generates_footprint_index_for_both_stores(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            db_path = tmp_path / "fp.db"
+            out = tmp_path / "docs"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                with conn:
+                    ios_us = [dict(app_id=101, rank=2, name="App 101", developer="Dev", bundle_id="b101", icon_url="u1", price_amount=0.0, currency="USD", rating=4.5, rating_count=10)]
+                    ios_sa = [dict(app_id=101, rank=1, name="App 101", developer="Dev", bundle_id="b101", icon_url="u1", price_amount=0.0, currency="SAR", rating=4.5, rating_count=10)]
+                    ios_sub = [dict(app_id=101, rank=1, name="App 101", developer="Dev", bundle_id="b101", icon_url="u1", price_amount=0.0, currency="USD", rating=4.5, rating_count=10)]
+                    db.replace_snapshot(conn, "2026-12-18", "north_america", "us", "free", "36", "总榜", ios_us, "t1")
+                    db.replace_snapshot(conn, "2026-12-18", "middle_east", "sa", "free", "6014", "游戏", ios_sa, "t1")
+                    # Non-overall/non-game genre (6015) should be excluded from compact footprint index
+                    db.replace_snapshot(conn, "2026-12-18", "north_america", "us", "free", "6015", "娱乐", ios_sub, "t1")
+
+                    play_rows = [dict(app_id="com.one", rank=1, name="Play One", developer="PDev", icon_url="p1", price_amount=0.0, currency="USD", rating=4.6, rating_count=20)]
+                    db.replace_play_snapshot(conn, "2026-12-18", "north_america", "us", "free", "all", "总榜", play_rows, "t2")
+            finally:
+                conn.close()
+
+            export_static.export_static_site(db_path, out, dates_limit=1, keep_days=7)
+
+            ios_fp = json.loads((out / "api" / "footprint" / "app_store.json").read_text(encoding="utf-8"))
+            play_fp = json.loads((out / "api" / "footprint" / "play.json").read_text(encoding="utf-8"))
+
+            self.assertEqual(ios_fp["store"], "app_store")
+            self.assertEqual(ios_fp["date"], "2026-12-18")
+            # Sorted by rank asc, excludes _overall duplicate and genre 6015
+            self.assertEqual(
+                ios_fp["apps"]["101"],
+                [["sa", "free", "6014", 1], ["us", "free", "36", 2]],
+            )
+            self.assertEqual(play_fp["apps"]["com.one"], [["us", "free", "all", 1]])
+
 
 if __name__ == "__main__":
     unittest.main()

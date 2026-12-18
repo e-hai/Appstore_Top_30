@@ -3,14 +3,20 @@
 import json
 import socketserver
 import sqlite3
+import threading
+import time
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import analyze, config, db
+from . import analyze, config, db, play_scraper
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+_DETAIL_CACHE: dict[tuple[str, str, str], tuple[float, dict]] = {}
+_DETAIL_CACHE_LOCK = threading.Lock()
+_DETAIL_TTL_SECONDS = 3600
+_DETAIL_CACHE_MAX = 200
 
 
 class DashboardServer(ThreadingHTTPServer):
@@ -147,6 +153,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._api_trend(conn, query)
             elif path == "/api/publisher":
                 self._api_publisher(conn, query)
+            elif path == "/api/app-footprint":
+                self._api_app_footprint(conn, query)
+            elif path == "/api/app-detail":
+                self._api_app_detail(query)
             elif path == "/api/category-trends":
                 self._api_category_trends(
                     conn,
@@ -502,6 +512,90 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "store": store,
             "apps": list(apps_map.values())
         })
+
+    def _api_app_footprint(self, conn: sqlite3.Connection, query: str) -> None:
+        store = self._param(query, "store") or "app_store"
+        date = self._param(query, "date") or db.get_latest_date(conn, store=store)
+        app_id = (self._param(query, "app_id") or "").strip()
+        if not app_id or not date:
+            self._send_json({"error": "app_id and date are required"}, status=400)
+            return
+
+        if store == "play":
+            rows = conn.execute(
+                """
+                SELECT s.country, s.chart_type, s.category_id AS genre_id, r.rank_no
+                FROM play_rankings r
+                JOIN play_snapshots s ON s.id = r.snapshot_id
+                WHERE s.date = ? AND r.package_name = ? AND s.category_id IN ('all', 'GAME')
+                ORDER BY r.rank_no, s.country, s.chart_type
+                """,
+                (date, app_id),
+            ).fetchall()
+        else:
+            if not app_id.isdigit():
+                self._send_json({"store": store, "date": date, "app_id": app_id, "entries": []})
+                return
+            rows = conn.execute(
+                """
+                SELECT s.country, s.chart_type, s.genre_id, r.rank_no
+                FROM rankings r
+                JOIN snapshots s ON s.id = r.snapshot_id
+                WHERE s.date = ? AND r.app_id = ? AND s.genre_id IN (?, ?)
+                ORDER BY r.rank_no, s.country, s.chart_type
+                """,
+                (date, int(app_id), config.GENRE_ROOT_ID, config.GAMES_GENRE_ID),
+            ).fetchall()
+
+        entries = [
+            [row["country"], row["chart_type"], str(row["genre_id"]), int(row["rank_no"])]
+            for row in rows
+        ]
+        self._send_json({
+            "store": store,
+            "date": date,
+            "app_id": str(app_id),
+            "entries": entries,
+        })
+
+    def _api_app_detail(self, query: str) -> None:
+        store = self._param(query, "store") or "app_store"
+        app_id = (self._param(query, "app_id") or "").strip()
+        raw_country = (self._param(query, "country") or "us").strip().lower()
+        country = raw_country if len(raw_country) == 2 and raw_country.isalpha() else "us"
+        if not app_id:
+            self._send_json({"error": "app_id is required"}, status=400)
+            return
+
+        if store != "play":
+            self._send_json({
+                "store": "app_store",
+                "app_id": app_id,
+                "country": country,
+                "hint": "use iTunes lookup directly",
+            })
+            return
+
+        cache_key = (store, country, app_id)
+        now = time.monotonic()
+        with _DETAIL_CACHE_LOCK:
+            cached = _DETAIL_CACHE.get(cache_key)
+            if cached and (now - cached[0]) < _DETAIL_TTL_SECONDS:
+                self._send_json(cached[1])
+                return
+
+        try:
+            detail = play_scraper.fetch_app_detail(app_id, country=country)
+        except Exception as exc:  # noqa: BLE001 - surface upstream error clearly
+            self._send_json({"error": str(exc)}, status=502)
+            return
+
+        with _DETAIL_CACHE_LOCK:
+            if len(_DETAIL_CACHE) >= _DETAIL_CACHE_MAX:
+                oldest_key = min(_DETAIL_CACHE.items(), key=lambda item: item[1][0])[0]
+                _DETAIL_CACHE.pop(oldest_key, None)
+            _DETAIL_CACHE[cache_key] = (now, detail)
+        self._send_json(detail)
 
 
 def start_dashboard(

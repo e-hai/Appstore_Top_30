@@ -151,12 +151,39 @@ class PlayScraperTest(unittest.TestCase):
         )
         self.assertEqual(
             play_scraper.chart_url("jp", "grossing", "GAME"),
-            "https://play.google.com/store/apps/category/GAME/collection/topgrossing?hl=en&gl=jp",
+            "https://play.google.com/store/apps/category/GAME/collection/topgrossing?hl=ja&gl=jp",
         )
         categories = play_scraper.select_play_categories()
         self.assertEqual(categories[0]["id"], "all")
         self.assertIn({"id": "GAME", "name": "游戏"}, categories)
         self.assertTrue(any(c["id"] == "GAME_CARD" for c in categories))
+
+    def test_batch_fetch_uses_local_country_hl(self):
+        items = [
+            _variant_b_item("com.example.one", "One", "Dev", "https://icon/1.png", 0, "USD", 4.5),
+        ]
+        captured = []
+
+        def fake_post(url, body, **kwargs):
+            captured.append(url)
+            return _batch_response(items)
+
+        with patch.object(play_scraper, "_http_post", side_effect=fake_post):
+            play_scraper._BUILD_LABEL = "test-build"
+            play_scraper._batch_fetch("jp", "free", "all", 2)
+            play_scraper._batch_fetch("sa", "free", "all", 2)
+            play_scraper._batch_fetch("tw", "free", "all", 2)
+
+        self.assertIn("&hl=ja&gl=jp", captured[0])
+        self.assertIn("&hl=ar&gl=sa", captured[1])
+        self.assertIn("&hl=zh-TW&gl=tw", captured[2])
+
+    def test_parse_price_localized_free_and_decimals(self):
+        for free_text in ("Free", "無料", "무료", "Kostenlos", "مجاني", ""):
+            self.assertEqual(play_scraper._parse_price(free_text), (0.0, None))
+        self.assertEqual(play_scraper._parse_price("4,99 €"), (4.99, None))
+        self.assertEqual(play_scraper._parse_price("1.299,50 €"), (1299.5, None))
+        self.assertEqual(play_scraper._parse_price("¥1,200"), (1200.0, None))
 
 
 if __name__ == "__main__":

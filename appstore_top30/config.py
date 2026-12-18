@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from .countries import EXTRA_COUNTRIES, REGION_NAMES
+from .countries import COUNTRY_PLAY_LANG, EXTRA_COUNTRIES, REGION_NAMES
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
@@ -381,3 +381,8 @@ def country_name(code: str) -> str:
             if c_code == code:
                 return c_name
     return code.upper()
+
+
+def play_language(country: str) -> str:
+    """Return the primary Google Play `hl` language code for a storefront."""
+    return COUNTRY_PLAY_LANG.get((country or "").lower(), "en")

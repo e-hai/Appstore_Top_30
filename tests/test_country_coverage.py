@@ -35,6 +35,14 @@ class CountryListTest(unittest.TestCase):
             self.assertTrue(country.name)
             self.assertNotEqual(country.name, country.code)
 
+    def test_every_country_has_play_language_mapping(self):
+        configured_codes = {country.code for country in config.iter_countries()}
+        self.assertEqual(len(configured_codes), 145)
+        self.assertEqual(set(config.COUNTRY_PLAY_LANG.keys()), configured_codes)
+        for code in configured_codes:
+            lang = config.play_language(code)
+            self.assertTrue(lang and isinstance(lang, str))
+
 
 class CoverageQueryTest(unittest.TestCase):
     def test_counts_distinct_country_chart_pairs(self):

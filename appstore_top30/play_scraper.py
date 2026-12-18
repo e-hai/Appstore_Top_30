@@ -86,7 +86,24 @@ def _backoff_seconds(attempt: int, exc: Exception) -> float:
     return seconds + random.uniform(0, 0.5)
 
 
-def _http_get_text(url: str, timeout: int = config.PLAY_FEED_TIMEOUT, retries: int = config.PLAY_FEED_RETRIES) -> str:
+def _accept_language(country: str | None) -> str:
+    if not country:
+        return "en-US,en;q=0.9"
+    lang = config.play_language(country)
+    if lang.lower().startswith("en"):
+        return "en-US,en;q=0.9"
+    base = lang.split("-")[0]
+    if base == lang:
+        return f"{lang},en;q=0.8"
+    return f"{lang},{base};q=0.9,en;q=0.8"
+
+
+def _http_get_text(
+    url: str,
+    timeout: int = config.PLAY_FEED_TIMEOUT,
+    retries: int = config.PLAY_FEED_RETRIES,
+    accept_language: str | None = None,
+) -> str:
     last_error: Exception | None = None
     for attempt in range(retries):
         try:
@@ -96,7 +113,7 @@ def _http_get_text(url: str, timeout: int = config.PLAY_FEED_TIMEOUT, retries: i
                 headers={
                     "User-Agent": USER_AGENT,
                     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                    "Accept-Language": "en-US,en;q=0.9",
+                    "Accept-Language": accept_language or "en-US,en;q=0.9",
                     "Cache-Control": "no-cache",
                 },
             )
@@ -185,13 +202,14 @@ def _batch_fetch(country: str, chart_type: str, category_id: str, top_n: int) ->
         _BUILD_LABEL = DEFAULT_BUILD_LABEL
     collection = config.PLAY_COLLECTIONS[chart_type]
     batch_category = "APPLICATION" if category_id == "all" else category_id
+    hl = urllib.parse.quote(config.play_language(country))
     body = _batch_body(top_n, collection, batch_category)
     url = (
         f"{BATCH_ENDPOINT}?rpcids=vyAe2&source-path=%2Fstore%2Fapps"
         "&f.sid=-4178618388443751758"
         f"&bl={urllib.parse.quote(_BUILD_LABEL)}"
         "&authuser=0&soc-app=121&soc-platform=1&soc-device=1"
-        f"&_reqid={_next_req_id()}&rt=c&hl=en&gl={country}"
+        f"&_reqid={_next_req_id()}&rt=c&hl={hl}&gl={country}"
     )
     response = _http_post(url, body)
     app_list = _parse_batch_response(response)
@@ -199,7 +217,7 @@ def _batch_fetch(country: str, chart_type: str, category_id: str, top_n: int) ->
         return app_list
     # The build label may have changed; refresh it once and retry.
     _BUILD_LABEL = None
-    html = _http_get_text(chart_url(country, "free", "all"))
+    html = _http_get_text(chart_url(country, "free", "all"), accept_language=_accept_language(country))
     _remember_build_label(html)
     url = re.sub(r"&bl=[^&]+", f"&bl={urllib.parse.quote(_BUILD_LABEL)}", url)
     response = _http_post(url, body)
@@ -213,7 +231,7 @@ def _ensure_country_session(country: str) -> list:
     with _SESSION_LOCK:
         if country in _COUNTRY_SESSIONS:
             return []
-        html = _http_get_text(chart_url(country, "free", "all"))
+        html = _http_get_text(chart_url(country, "free", "all"), accept_language=_accept_language(country))
         _remember_build_label(html)
         app_list = find_app_list(parse_page(html))
         _COUNTRY_SESSIONS.add(country)
@@ -291,14 +309,28 @@ def find_app_list(parsed: dict) -> list:
 
 
 def _parse_price(price_text) -> tuple[float | None, str | None]:
-    if price_text is None or str(price_text).strip().lower() == "free":
+    if price_text is None:
         return 0.0, None
-    text = str(price_text)
+    text = str(price_text).strip().replace("\u00a0", "").replace("\u202f", "").replace(" ", "")
+    if not text or not any(ch.isdigit() for ch in text):
+        # Covers localized "Free" labels such as "Free", "無料", "무료", "Kostenlos", "مجاني".
+        return 0.0, None
     match = re.search(r"([0-9][0-9.,]*)", text)
     if not match:
         return None, None
-    amount = float(match.group(1).replace(",", ""))
-    return amount, None
+    num = match.group(1)
+    if "," in num and "." in num:
+        # Rightmost separator is the decimal point ("1.299,50" vs "1,299.50").
+        if num.rfind(",") > num.rfind("."):
+            num = num.replace(".", "").replace(",", ".")
+        else:
+            num = num.replace(",", "")
+    elif "," in num:
+        if re.search(r",\d{1,2}$", num):
+            num = num.replace(",", ".")
+        else:
+            num = num.replace(",", "")
+    return float(num), None
 
 
 def _parse_variant_a(item) -> dict | None:
@@ -376,7 +408,8 @@ def chart_url(country: str, chart_type: str, category_id: str) -> str:
         base = f"{PLAY_URL}/category/{category_id}/collection/{collection}"
     else:
         base = f"{PLAY_URL}/collection/{collection}"
-    return f"{base}?hl=en&gl={country}"
+    hl = urllib.parse.quote(config.play_language(country))
+    return f"{base}?hl={hl}&gl={country}"
 
 
 def fetch_chart(

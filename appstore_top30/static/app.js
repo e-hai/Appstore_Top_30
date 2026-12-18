@@ -527,22 +527,33 @@ function closeAttributionDrawer() {
 
 function renderQuantSummary() {
   const qs = state.quantSummary || {};
+  const attr = state.marketAttribution || {};
   const elSpiker = document.getElementById("quant-top-spiker");
   const elStable = document.getElementById("quant-top-stable");
   const elVol = document.getElementById("quant-avg-volatility");
   const elCount = document.getElementById("quant-spiking-count");
 
-  if (elSpiker) elSpiker.innerHTML = qs.top_spiker_name ? `${esc(qs.top_spiker_name)} <span class="badge up">${qs.top_spiker_val}</span>` : "-";
-  if (elStable) elStable.innerHTML = qs.top_stable_name ? `${esc(qs.top_stable_name)} <span class="badge first">${qs.top_stable_val}</span>` : "-";
+  const risingTop = attr.rising_apps && attr.rising_apps[0];
+  const stableTop = attr.stable_apps && attr.stable_apps[0];
+  const spikerName = qs.top_spiker_name || (risingTop ? risingTop.name : null);
+  const spikerVal = qs.top_spiker_val || (risingTop && risingTop.rank_change != null ? `▲ +${risingTop.rank_change}` : null);
+  const stableName = qs.top_stable_name || (stableTop ? stableTop.name : null);
+  const stableVal = qs.top_stable_val || (stableTop && stableTop.curr_rank != null ? `#${stableTop.curr_rank}` : null);
+
+  if (elSpiker) elSpiker.innerHTML = spikerName ? `${esc(spikerName)} <span class="badge up">${esc(String(spikerVal || ""))}</span>` : "-";
+  if (elStable) elStable.innerHTML = stableName ? `${esc(stableName)} <span class="badge first">${esc(String(stableVal || ""))}</span>` : "-";
   if (elVol) {
-    const volNum = parseFloat(qs.avg_volatility || 0);
-    const label = volNum < 0.5 ? "低竞争" : volNum < 2.0 ? "中等热度" : "强洗牌";
-    elVol.textContent = qs.avg_volatility ? `${qs.avg_volatility} (${label})` : "-";
+    if (qs.avg_volatility != null && qs.avg_volatility !== "") {
+      const volNum = parseFloat(qs.avg_volatility);
+      const label = volNum < 0.5 ? "低竞争" : volNum < 2.0 ? "中等热度" : "强洗牌";
+      elVol.textContent = `${qs.avg_volatility} (${label})`;
+    } else {
+      elVol.textContent = "-";
+    }
   }
   if (elCount) elCount.innerHTML = `<span class="badge up">🚀 ${qs.spiking_count || 0} 款飙升</span> <span class="badge new">🆕 ${qs.new_count || 0} 款新上榜</span>`;
 
   // 渲染归因分析抽屉内容 (Attribution Drawer Content)
-  const attr = state.marketAttribution || {};
   const elMeta = document.getElementById("attr-meta");
   const elSummary = document.getElementById("attribution-summary-drawer");
 
@@ -937,6 +948,7 @@ function renderMultiTrendChart(data, appIds, container = els.trendsChart, fallba
 
     const group = document.createElementNS(ns, "g");
     group.setAttribute("class", `chart-line-group line-group-${idx}`);
+    group.dataset.index = String(idx);
 
     const points = [];
     dates.forEach((d, dIdx) => {
@@ -951,7 +963,7 @@ function renderMultiTrendChart(data, appIds, container = els.trendsChart, fallba
     });
 
     const lastRank = points.length > 0 ? points[points.length - 1].rank : "-";
-    appMetaList.push({ key, name: appName, color, lastRank, index: idx, points: appPoints });
+    appMetaList.push({ key, name: appName, color, lastRank, index: idx, points: appPoints, group });
 
     if (points.length > 1) {
       const pathD = buildCubicPath(points);
@@ -969,9 +981,17 @@ function renderMultiTrendChart(data, appIds, container = els.trendsChart, fallba
   });
 
   // 3.5 智能防重叠布局算法 (De-collision Layout Algorithm for Rank Badges)
+  const showAllBadges = dates.length <= 12;
+  const minBadgeY = 4;
+  const maxBadgeY = height - pad.bottom - 16;
+  const clampBadgeY = (y) => Math.max(minBadgeY, Math.min(maxBadgeY, y));
+
   const pointsByDate = new Map();
   appMetaList.forEach((meta) => {
-    meta.points.forEach((item) => {
+    const badgeTargets = showAllBadges
+      ? meta.points
+      : (meta.points.length > 0 ? [meta.points[meta.points.length - 1]] : []);
+    badgeTargets.forEach((item) => {
       const d = item.p.date;
       if (!pointsByDate.has(d)) pointsByDate.set(d, []);
       pointsByDate.get(d).push(item);
@@ -981,16 +1001,16 @@ function renderMultiTrendChart(data, appIds, container = els.trendsChart, fallba
   pointsByDate.forEach((pts) => {
     pts.sort((a, b) => a.p.y - b.p.y);
     pts.forEach((item, pIdx) => {
-      const defaultY = item.p.y - 20;
+      const defaultY = clampBadgeY(item.p.y - 20);
       const overlaps = pts.slice(0, pIdx).some((prev) => Math.abs(prev.labelY - defaultY) < 16);
       if (overlaps) {
-        const altY = item.p.y + 7;
+        const altY = clampBadgeY(item.p.y + 7);
         const altOverlaps = pts.slice(0, pIdx).some((prev) => Math.abs(prev.labelY - altY) < 16);
         if (!altOverlaps) {
           item.labelY = altY;
         } else {
           const maxY = Math.max(...pts.slice(0, pIdx).map((prev) => prev.labelY));
-          item.labelY = maxY + 16;
+          item.labelY = clampBadgeY(maxY + 16);
         }
       } else {
         item.labelY = defaultY;
@@ -999,6 +1019,8 @@ function renderMultiTrendChart(data, appIds, container = els.trendsChart, fallba
   });
 
   // 3.6 渲染所有节点的外环、内圆及避让后的排名 Pill 标签
+  const outerR = showAllBadges ? "5" : "3.2";
+  const innerR = showAllBadges ? "3" : "1.8";
   appMetaList.forEach((meta) => {
     meta.points.forEach((item) => {
       const { p, color, group, labelY } = item;
@@ -1007,17 +1029,22 @@ function renderMultiTrendChart(data, appIds, container = els.trendsChart, fallba
       const halo = document.createElementNS(ns, "circle");
       halo.setAttribute("cx", p.x);
       halo.setAttribute("cy", p.y);
-      halo.setAttribute("r", "5");
+      halo.setAttribute("r", outerR);
       halo.setAttribute("fill", color);
+      const title = document.createElementNS(ns, "title");
+      title.textContent = `${meta.name} (${p.date}): #${p.rank}`;
+      halo.appendChild(title);
       group.appendChild(halo);
 
       // 节点内白圆
       const dot = document.createElementNS(ns, "circle");
       dot.setAttribute("cx", p.x);
       dot.setAttribute("cy", p.y);
-      dot.setAttribute("r", "3");
+      dot.setAttribute("r", innerR);
       dot.setAttribute("fill", "#ffffff");
       group.appendChild(dot);
+
+      if (labelY == null) return;
 
       // 动态计算 Pill 标签宽度 (适应单双三位数)
       const rankStr = `#${p.rank}`;
@@ -1046,16 +1073,25 @@ function renderMultiTrendChart(data, appIds, container = els.trendsChart, fallba
       group.appendChild(rankText);
     });
 
-    svg.appendChild(meta.points[0].group);
+    if (meta.points.length > 0) {
+      svg.appendChild(meta.group);
+    }
   });
 
-  // 4. X 轴日期刻度
+  // 4. X 轴日期刻度（抽稀至最多 7 个，避免拥挤重叠）
+  const maxTicks = 7;
+  const step = dates.length <= maxTicks ? 1 : Math.ceil((dates.length - 1) / (maxTicks - 1));
   dates.forEach((d, index) => {
+    const isFirst = index === 0;
+    const isLast = index === dates.length - 1;
+    const isTick = index % step === 0 && (dates.length - 1 - index) >= Math.ceil(step / 2);
+    if (!isFirst && !isLast && !isTick) return;
+
     const cx = xAt(index);
     const dateText = document.createElementNS(ns, "text");
     dateText.setAttribute("x", cx);
     dateText.setAttribute("y", height - 12);
-    dateText.setAttribute("text-anchor", "middle");
+    dateText.setAttribute("text-anchor", isFirst && dates.length > 1 ? "start" : isLast && dates.length > 1 ? "end" : "middle");
     dateText.setAttribute("fill", muted);
     dateText.setAttribute("font-size", "10.5");
     dateText.setAttribute("font-weight", "500");
@@ -1076,14 +1112,15 @@ function renderMultiTrendChart(data, appIds, container = els.trendsChart, fallba
     card.innerHTML = `
       <span class="legend-dot" style="background:${item.color};"></span>
       <span class="legend-app-name" title="${esc(item.name)}">${esc(item.name)}</span>
-      <span class="legend-rank-badge">#${item.lastRank}</span>
+      <span class="legend-rank-badge">${item.lastRank === "-" ? "-" : `#${item.lastRank}`}</span>
     `;
 
     // 悬浮图例卡片高亮对应折线
     card.addEventListener("mouseenter", () => {
-      svg.querySelectorAll(".chart-line-group").forEach((g, i) => {
-        g.classList.toggle("dimmed", i !== item.index);
-        g.classList.toggle("highlighted", i === item.index);
+      svg.querySelectorAll(".chart-line-group").forEach((g) => {
+        const matched = g.dataset.index === String(item.index);
+        g.classList.toggle("dimmed", !matched);
+        g.classList.toggle("highlighted", matched);
       });
       card.classList.add("active");
     });

@@ -260,6 +260,7 @@ body {
 }
 .toolbar select {
   min-width: 128px;
+  max-width: 100%;
   height: 36px;
   padding: 0 30px 0 12px;
   border: 1px solid var(--border);
@@ -268,6 +269,9 @@ body {
   color: var(--text);
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   outline: none;
   box-shadow: var(--shadow-1);
   cursor: pointer;
@@ -684,7 +688,7 @@ body {
   margin: 0 auto;
   padding: 24px 32px 64px;
   display: grid;
-  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.55fr) minmax(360px, 1fr);
   gap: 24px;
   align-items: start;
   flex: 1;
@@ -696,6 +700,18 @@ body {
   max-height: calc(100vh - 110px);
   overflow-y: auto;
   padding-right: 16px;
+}
+
+@media (max-width: 1180px) {
+  .dashboard-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .trends-panel {
+    position: static;
+    max-height: none;
+    overflow-y: visible;
+    padding-right: 22px;
+  }
 }
 
 .trends-panel::-webkit-scrollbar { width: 5px; }
@@ -721,9 +737,10 @@ body {
 .panel-sub { color: var(--text-2); font-size: 12.5px; margin-top: 0; margin-bottom: 14px; }
 .panel-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   margin-bottom: 18px;
 }
 
@@ -735,7 +752,9 @@ body {
   border-radius: var(--radius-sm);
   padding: 0 14px;
   background: var(--surface-2);
-  min-width: 260px;
+  min-width: 180px;
+  max-width: 240px;
+  flex: 1 1 180px;
   box-shadow: var(--shadow-1);
   transition: all 0.15s ease;
 }
@@ -787,11 +806,11 @@ thead th {
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  padding: 12px 16px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
-tbody td { padding: 12px 16px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+tbody td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 tbody tr { cursor: pointer; transition: background 0.15s ease, transform 0.1s ease; }
 tbody tr:hover { background: var(--surface-2); }
 tbody tr:active { background: var(--accent-soft); }
@@ -799,7 +818,7 @@ tbody tr.selected { background: var(--accent-soft); border-left: 3px solid var(-
 tbody tr:last-child td { border-bottom: 0; }
 
 .rank-cell { font-weight: 700; font-variant-numeric: tabular-nums; font-family: var(--font-mono); color: var(--text); font-size: 14px; width: 56px; }
-.app-cell { display: flex; align-items: center; gap: 12px; min-width: 220px; width: 100%; }
+.app-cell { display: flex; align-items: center; gap: 12px; min-width: 180px; width: 100%; }
 .app-icon {
   width: 38px;
   height: 38px;
@@ -817,7 +836,7 @@ tbody tr:last-child td { border-bottom: 0; }
 }
 .app-name { font-weight: 650; color: var(--text); line-height: 1.3; }
 .app-id { color: var(--text-3); font-size: 11px; margin-top: 2px; font-family: var(--font-mono); }
-.dev-cell { color: var(--text-2); min-width: 140px; font-weight: 500; word-break: break-word; }
+.dev-cell { color: var(--text-2); min-width: 110px; font-weight: 500; word-break: break-word; }
 .num { font-variant-numeric: tabular-nums; font-weight: 500; }
 
 .dashboard-grid.full-table-mode {
@@ -1046,6 +1065,7 @@ tbody tr:last-child td { border-bottom: 0; }
   border-radius: 6px;
   font-size: 12.5px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: all 0.15s ease;
 }

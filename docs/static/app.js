@@ -1191,13 +1191,91 @@ function renderMultiTrendChart(data, appIds, container = els.trendsChart, fallba
 }
 
 // 功能三：开发者矩阵分析 (Publisher Portfolio)
+async function loadStaticPublisherMatrix(developer) {
+  const devLower = String(developer || "").trim().toLowerCase();
+  let fpData = state.footprintCache.get(state.store);
+  if (!fpData) {
+    try {
+      fpData = await api(`/api/footprint?store=${encodeURIComponent(state.store)}`);
+      state.footprintCache.set(state.store, fpData);
+    } catch (_) {
+      fpData = null;
+    }
+  }
+
+  if (fpData && fpData.meta && fpData.apps) {
+    const matched = [];
+    for (const [appId, meta] of Object.entries(fpData.meta)) {
+      const mDev = String((meta && meta[1]) || "").trim().toLowerCase();
+      if (!devLower || mDev !== devLower) continue;
+      const rawEntries = fpData.apps[appId] || [];
+      const entries = rawEntries.map(([cc, chart, genreId, rank]) => ({
+        country: cc,
+        chart,
+        genre: (genreId === "6014" || genreId === "GAME") ? "游戏" : "总榜",
+        genre_id: genreId,
+        rank,
+      }));
+      matched.push({
+        app_id: appId,
+        name: (meta && meta[0]) || `App ${appId}`,
+        icon_url: (meta && meta[2]) || "",
+        entries,
+      });
+    }
+    matched.sort((a, b) => {
+      const ar = a.entries.length ? a.entries[0].rank : 999;
+      const br = b.entries.length ? b.entries[0].rank : 999;
+      return ar - br || a.name.localeCompare(b.name);
+    });
+    return {
+      developer,
+      date: fpData.date || state.date,
+      store: state.store,
+      apps: matched,
+    };
+  }
+
+  // Fallback when footprint index lacks meta or hasn't been published yet
+  const appsMap = new Map();
+  for (const r of state.rows || []) {
+    if (String(r.developer || "").trim().toLowerCase() !== devLower) continue;
+    const aid = String(r.app_id);
+    if (!appsMap.has(aid)) {
+      appsMap.set(aid, {
+        app_id: aid,
+        name: r.name,
+        icon_url: r.icon_url || "",
+        entries: [],
+      });
+    }
+    appsMap.get(aid).entries.push({
+      country: state.country,
+      chart: state.chart,
+      genre: r.genre_name || "总榜",
+      genre_id: String(r.genre_id || ""),
+      rank: r.curr_rank ?? "-",
+    });
+  }
+  return {
+    developer,
+    date: state.date,
+    store: state.store,
+    apps: Array.from(appsMap.values()),
+    _partial: true,
+  };
+}
+
 async function showPublisherMatrix(developer) {
   setLoading(true);
   try {
-    const url = `/api/publisher?developer=${encodeURIComponent(developer)}&date=${encodeURIComponent(state.date)}&store=${encodeURIComponent(state.store)}`;
-    const data = await api(url);
+    const data = isStaticHosting()
+      ? await loadStaticPublisherMatrix(developer)
+      : await api(`/api/publisher?developer=${encodeURIComponent(developer)}&date=${encodeURIComponent(state.date)}&store=${encodeURIComponent(state.store)}`);
+
+    const chartLabels = (state.meta && state.meta.charts) || { free: "免费榜", grossing: "畅销榜", paid: "付费榜" };
     els.pubTitle.textContent = `${developer} · 产品矩阵`;
-    els.pubMeta.textContent = `${data.date} · 共 ${data.apps.length} 款在榜应用`;
+    els.pubMeta.textContent = `${data.date} · 共 ${data.apps.length} 款在榜应用${data._partial ? "（仅当前视图）" : ""}`;
 
     if (!data.apps.length) {
       els.pubContent.innerHTML = "<div class=\"empty-state\">该发行商在当前日期暂无更多榜单记录</div>";
@@ -1215,19 +1293,27 @@ async function showPublisherMatrix(developer) {
             </div>
             <div class="pub-entry-grid">
               ${app.entries
-                .map(
-                  (e) => `
-                  <div class="pub-entry-item">
+                .map((e) => {
+                  const gId = e.genre_id || (String(e.genre || "").includes("游戏") ? (state.store === "play" ? "GAME" : "6014") : "");
+                  return `
+                  <div class="pub-entry-item" data-country="${esc(e.country)}" data-chart="${esc(e.chart)}" data-genre-id="${esc(gId)}" style="cursor:pointer;" title="点击跳转查看该国榜单">
                     <span class="pub-entry-country">${esc(e.country.toUpperCase())}</span>
                     <span class="pub-entry-rank">#${e.rank}</span>
-                    <div class="pub-entry-chart">${esc(e.chart)} · ${esc(e.genre)}</div>
-                  </div>`
-                )
+                    <div class="pub-entry-chart">${esc(chartLabels[e.chart] || e.chart)} · ${esc(e.genre)}</div>
+                  </div>`;
+                })
                 .join("")}
             </div>
           </div>`
         )
         .join("");
+
+      els.pubContent.querySelectorAll(".pub-entry-item[data-country]").forEach((el) => {
+        el.addEventListener("click", () => {
+          closePublisherDrawer();
+          navigateToFootprint(el.dataset.country, el.dataset.chart, el.dataset.genreId);
+        });
+      });
     }
 
     els.pubDrawer.classList.add("open");
@@ -1235,7 +1321,12 @@ async function showPublisherMatrix(developer) {
     els.drawerMask.classList.remove("hidden");
   } catch (err) {
     console.error("showPublisherMatrix error:", err);
-    alert("开启开发者矩阵失败: " + (err.message || err));
+    els.pubTitle.textContent = `${developer} · 产品矩阵`;
+    els.pubMeta.textContent = "加载异常";
+    els.pubContent.innerHTML = `<div class="empty-state">加载开发者矩阵失败: ${esc(err.message || err)}</div>`;
+    els.pubDrawer.classList.add("open");
+    els.pubDrawer.setAttribute("aria-hidden", "false");
+    els.drawerMask.classList.remove("hidden");
   } finally {
     setLoading(false);
   }

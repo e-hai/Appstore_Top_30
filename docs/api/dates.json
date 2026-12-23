@@ -114,17 +114,17 @@
         "app_store": {
           "countries": 139,
           "snapshots": 5234,
-          "entries": 152562
+          "entries": 152563
         },
         "play": {
           "countries": 145,
-          "snapshots": 5898,
-          "entries": 149674
+          "snapshots": 5926,
+          "entries": 149814
         }
       },
       "countries": 145,
-      "snapshots": 11132,
-      "entries": 302236
+      "snapshots": 11160,
+      "entries": 302377
     }
   ]
 }

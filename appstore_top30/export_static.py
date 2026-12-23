@@ -33,6 +33,8 @@ QUANT_WINDOW = 30
 # How many points each /api/trend file keeps per app. Trend files are cumulative;
 # without a cap they grow forever and eventually dominate the repo size.
 TREND_POINTS = 90
+TREND_MAX_APPS = 100
+TREND_STALE_DAYS = 30
 
 
 def cap_trend_points(trends: dict[str, list[dict]], limit: int = TREND_POINTS) -> dict[str, list[dict]]:
@@ -45,6 +47,69 @@ def cap_trend_points(trends: dict[str, list[dict]], limit: int = TREND_POINTS) -
             trends[aid] = pts
         else:
             trends.pop(aid, None)
+    return trends
+
+
+def prune_trend_entries(
+    trends: dict[str, list[dict]],
+    latest_date: str | None = None,
+    stale_days: int = TREND_STALE_DAYS,
+    max_apps: int = TREND_MAX_APPS,
+    active_ids: list[str] | None = None,
+) -> dict[str, list[dict]]:
+    """Strip unused fields, drop stale apps, and cap total apps per trend file."""
+    cutoff = None
+    if latest_date and stale_days > 0:
+        cutoff = (_date.fromisoformat(latest_date) - timedelta(days=stale_days)).isoformat()
+
+    cleaned: dict[str, list[dict]] = {}
+    for aid, pts in trends.items():
+        if not pts:
+            continue
+        stripped = [
+            {k: v for k, v in p.items() if k != "genres"}
+            for p in pts
+            if isinstance(p, dict) and p.get("date")
+        ]
+        if not stripped:
+            continue
+        if cutoff and max(p["date"] for p in stripped) < cutoff:
+            continue
+        cleaned[str(aid)] = stripped
+
+    if max_apps > 0 and len(cleaned) > max_apps:
+        ordered_keys: list[str] = []
+        chosen: set[str] = set()
+        if active_ids:
+            for aid in active_ids:
+                key = str(aid)
+                if key in cleaned and key not in chosen:
+                    ordered_keys.append(key)
+                    chosen.add(key)
+                    if len(ordered_keys) >= max_apps:
+                        break
+        if len(ordered_keys) < max_apps:
+            remaining = [
+                (key, pts)
+                for key, pts in cleaned.items()
+                if key not in chosen
+            ]
+            # Sort by newest point date desc, point count desc, app_id asc
+            remaining.sort(
+                key=lambda item: (
+                    -int(max(p["date"] for p in item[1]).replace("-", "")),
+                    -len(item[1]),
+                    item[0],
+                )
+            )
+            for key, _pts in remaining[: max_apps - len(ordered_keys)]:
+                ordered_keys.append(key)
+        pruned = {key: cleaned[key] for key in ordered_keys}
+    else:
+        pruned = cleaned
+
+    trends.clear()
+    trends.update(pruned)
     return trends
 
 
@@ -291,10 +356,10 @@ def generate_dates_json(
                 store = "_".join(parts[:-1])
                 item = grouped.setdefault(
                     d,
-                    {"date": d, "stores": {}, "countries": 39, "snapshots": 0, "entries": 0},
+                    {"date": d, "stores": {}, "countries": 0, "snapshots": 0, "entries": 0},
                 )
                 if store not in item["stores"]:
-                    item["stores"][store] = {"countries": 39, "snapshots": 0, "entries": 0}
+                    item["stores"][store] = {"countries": 0, "snapshots": 0, "entries": 0}
 
     # 3. Query current database connection
     rows = conn.execute(
@@ -354,8 +419,9 @@ def generate_openapi_spec(base_url: str = "https://e-hai.github.io/Appstore_Top_
             "title": "App Store & Google Play Top 30 开放数据 API",
             "version": "1.0.0",
             "description": (
-                "全球 39 个国家/地区 App Store 与 Google Play 每日榜单 Top 30、"
-                "品类大盘趋势、20 休闲游戏大厂产品矩阵及多维商业归因分析数据开放接口。\n\n"
+                "全球 145 个国家/地区（39 个核心市场含细分品类 + 106 个长尾市场总榜）"
+                "App Store 与 Google Play 每日榜单 Top 30、"
+                "品类大盘趋势与客观排位异动分析数据开放接口。\n\n"
                 "### 接入特性\n"
                 "- **零依赖 & 纯静态**：所有接口均为预构建的标准 JSON 静态文件，依托全球 CDN 托管。\n"
                 "- **跨域支持**：全量支持 CORS (`Access-Control-Allow-Origin: *`)，前端与后端可直接发起 HTTP GET 请求。\n"
@@ -390,12 +456,12 @@ def generate_openapi_spec(base_url: str = "https://e-hai.github.io/Appstore_Top_
                                         "dates": [
                                             {
                                                 "date": "2026-10-30",
-                                                "countries": 39,
-                                                "snapshots": 10980,
-                                                "entries": 282932,
+                                                "countries": 145,
+                                                "snapshots": 11121,
+                                                "entries": 301969,
                                                 "stores": {
-                                                    "app_store": {"countries": 39, "snapshots": 5382, "entries": 143465},
-                                                    "play": {"countries": 39, "snapshots": 5598, "entries": 139467}
+                                                    "app_store": {"countries": 139, "snapshots": 5234, "entries": 152585},
+                                                    "play": {"countries": 145, "snapshots": 5887, "entries": 149384}
                                                 }
                                             }
                                         ]
@@ -430,7 +496,7 @@ def generate_openapi_spec(base_url: str = "https://e-hai.github.io/Appstore_Top_
                     "summary": "获取指定总榜维度的 Top 30 完整排名与归因分析",
                     "parameters": [
                         {"name": "store", "in": "path", "required": True, "schema": {"type": "string", "enum": ["app_store", "play"]}},
-                        {"name": "country", "in": "path", "required": True, "schema": {"type": "string", "example": "us"}, "description": "ISO 两位国家代码 (如 us, jp, kr, cn 等)"},
+                        {"name": "country", "in": "path", "required": True, "schema": {"type": "string", "example": "us"}, "description": "ISO 两位国家代码 (如 us, jp, kr, gb, de 等)"},
                         {"name": "chart", "in": "path", "required": True, "schema": {"type": "string", "enum": ["grossing", "free", "paid"]}, "description": "榜单类型 (畅销榜/免费榜/付费榜)"},
                         {"name": "date", "in": "path", "required": True, "schema": {"type": "string", "example": "2026-10-30"}, "description": "数据日期 YYYY-MM-DD"}
                     ],
@@ -482,7 +548,7 @@ def generate_openapi_spec(base_url: str = "https://e-hai.github.io/Appstore_Top_
                     ],
                     "responses": {
                         "200": {
-                            "description": "返回该国家/榜单 Top 100 应用的多日最佳排位历史轨迹"
+                            "description": "返回该国家/榜单活跃 Top 100 应用（近 30 天内在榜，单应用最多保留 90 天）的多日最佳排位历史轨迹"
                         }
                     }
                 }
@@ -496,7 +562,7 @@ def generate_openapi_spec(base_url: str = "https://e-hai.github.io/Appstore_Top_
                     ],
                     "responses": {
                         "200": {
-                            "description": "返回细分品类综合热度与榜单占比趋势"
+                            "description": "返回 39 个核心市场基于日环比总榜席位与热度分变动计算的飙升与回调细分品类 Top 3"
                         }
                     }
                 }
@@ -897,7 +963,7 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0, keep_
                 cat_path = api_dir / "category_trends"
                 cat_path.mkdir(exist_ok=True)
                 (cat_path / f"{store}_{country_code}.json").write_text(
-                    json.dumps(cat_data, ensure_ascii=False), encoding="utf-8"
+                    json.dumps(cat_data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
                 )
 
         # 6. Preload rankings per date into memory cache for lightning-fast JSON exports
@@ -986,7 +1052,7 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0, keep_
                     "summaries": summaries,
                 }
                 (summary_dir / f"{store}_{date}.json").write_text(
-                    json.dumps(sum_payload, ensure_ascii=False), encoding="utf-8"
+                    json.dumps(sum_payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
                 )
 
                 # Export overall and per-genre rankings JSON
@@ -1028,7 +1094,7 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0, keep_
                                     "market_attribution": attribution,
                                 }
                                 (rankings_dir / f"{store}_{country_code}_{chart_type}_{date}.json").write_text(
-                                    json.dumps(rankings_payload, ensure_ascii=False), encoding="utf-8"
+                                    json.dumps(rankings_payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
                                 )
 
                             # 2. Games Top 30 Chart
@@ -1068,7 +1134,7 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0, keep_
                                     "market_attribution": g_attr,
                                 }
                                 (rankings_dir / f"{store}_{country_code}_{chart_type}_{g_id}_{date}.json").write_text(
-                                    json.dumps(g_payload, ensure_ascii=False), encoding="utf-8"
+                                    json.dumps(g_payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
                                 )
 
         # 7. Generate comprehensive trend data across all countries and charts
@@ -1080,21 +1146,34 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0, keep_
             for region_key, spec in config.REGIONS.items():
                 for country_code, country_name in spec["countries"]:
                     for chart_type in config.CHART_TYPES.keys():
-                        # Collect all apps appearing across any genre in history for this country/chart
+                        def _genre_priority(g_id: str) -> tuple[int, str]:
+                            if g_id in ("_overall", "36", "all"):
+                                return (0, g_id)
+                            if g_id in ("6014", "GAME"):
+                                return (1, g_id)
+                            return (2, g_id)
+
+                        # Collect active apps prioritizing overall and game charts
                         all_seen_app_ids = []
                         seen_id_set = set()
                         for d in reversed(recent_dates):
                             curr_day_dict = cached_days.get((d, store), {})
-                            for (c_c, c_t, g_id), rows in curr_day_dict.items():
-                                if c_c == country_code and c_t == chart_type:
-                                    for r in rows:
-                                        aid = str(r["app_id"])
-                                        if aid not in seen_id_set:
-                                            seen_id_set.add(aid)
-                                            all_seen_app_ids.append(aid)
+                            matching_keys = [
+                                (c_c, c_t, g_id)
+                                for (c_c, c_t, g_id) in curr_day_dict
+                                if c_c == country_code and c_t == chart_type
+                            ]
+                            matching_keys.sort(key=lambda key: _genre_priority(key[2]))
+                            for key in matching_keys:
+                                for r in curr_day_dict[key]:
+                                    aid = str(r["app_id"])
+                                    if aid not in seen_id_set:
+                                        seen_id_set.add(aid)
+                                        all_seen_app_ids.append(aid)
 
+                        active_app_ids = all_seen_app_ids[:TREND_MAX_APPS]
                         trends = {}
-                        for app_id in all_seen_app_ids[:100]:
+                        for app_id in active_app_ids:
                             points = []
                             for d in recent_dates:
                                 curr_day_dict = cached_days.get((d, store), {})
@@ -1109,7 +1188,6 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0, keep_
                                     points.append({
                                         "date": d,
                                         "best_rank": best_match["rank_no"],
-                                        "genres": best_match.get("genre_name"),
                                         "name": best_match.get("name"),
                                     })
                             if points:
@@ -1132,10 +1210,16 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0, keep_
                             except Exception as exc:
                                 LOGGER.warning("Could not merge existing trend file %s: %s", trend_target_file, exc)
 
-                        # Trend files are cumulative; cap each app to the most
-                        # recent TREND_POINTS observations so they cannot grow
-                        # without bound.
+                        # Trend files are cumulative; cap each app's point history
+                        # and evict stale or overflow apps so repo size stays bounded.
                         cap_trend_points(trends)
+                        prune_trend_entries(
+                            trends,
+                            latest_date=max_export_date or None,
+                            stale_days=TREND_STALE_DAYS,
+                            max_apps=TREND_MAX_APPS,
+                            active_ids=active_app_ids,
+                        )
 
                         trend_payload = {
                             "app_ids": list(trends.keys()),
@@ -1145,7 +1229,7 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0, keep_
                             "trends": trends,
                         }
                         trend_target_file.write_text(
-                            json.dumps(trend_payload, ensure_ascii=False), encoding="utf-8"
+                            json.dumps(trend_payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
                         )
 
         LOGGER.info("Static site exported successfully to %s", out_dir)

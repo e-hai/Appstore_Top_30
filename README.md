@@ -14,7 +14,7 @@
 ## 目录
 - [数据能回答什么（示例）](#数据能回答什么示例)
 - [一、 面板功能 (Dashboard Features)](#一-面板功能-dashboard-features)
-  - [1. 双平台与全球 39 国榜单监控](#1-双平台与全球-39-国榜单监控)
+  - [1. 双平台与全球 145 国榜单监控](#1-双平台与全球-145-国榜单监控)
   - [2. 跨天历史无缝回溯](#2-跨天历史无缝回溯)
   - [3. 榜单明细与真实排位异动](#3-榜单明细与真实排位异动)
   - [4. 交互增强与开发者产品穿透](#4-交互增强与开发者产品穿透)
@@ -94,9 +94,9 @@
   - 👑 **最强留存霸榜 Top 3**：高位在榜且排位波动率最低的长青头部产品。
   - 📉 **流量回调下滑 Top 3**：当日名次下滑最明显的产品。
   - 🆕 **今日新上榜 App**：当日新进入 Top 30 的黑马产品清单。
-- **📈 全网品类宏观趋势**：
-  - 🚀 **最具飙升潜力品类 Top 3**：细分品类中平均名次上升最显著的品类。
-  - 📉 **流量回调/衰退品类 Top 3**：平均排名走弱、大盘热度降温的品类。
+- **📈 全网品类宏观趋势**（39 个核心市场）：
+  - 🚀 **最具飙升潜力品类 Top 3**：基于日环比总榜席位与综合热度分（`TOP_N + 1 - rank`）跃升最显著的细分品类。
+  - 📉 **流量回调/衰退品类 Top 3**：总榜席位与综合热度分下滑最明显的细分品类。
 
 ---
 
@@ -248,7 +248,7 @@
 ---
 
 #### ⑥ 全网细分品类宏观趋势 (`/api/category_trends/...json`)
-获取指定国家细分品类的热度指数与平均排位升降变化。
+获取 39 个核心市场基于日环比总榜席位与热度分变动计算的飙升与回调细分品类 Top 3（不含长尾市场）。
 
 - **请求方式**：`GET`
 - **URL 模板**：`https://e-hai.github.io/Appstore_Top_30/api/category_trends/{store}_{country}.json`
@@ -327,8 +327,8 @@ python3 -m appstore_top30 dashboard --host 0.0.0.0 --port 8080
 启动后在浏览器打开 `http://localhost:8080` 即可浏览。
 
 ### 2. 每日数据自动化更新 (CI/CD)
-项目通过根目录下的 `.github/workflows/daily_update.yml` 配置了每日定时自动化运行流水线：
+项目通过 `.github/workflows/daily_update.yml` 配置每日定时自动化流水线：
 - **触发时间**：每天 UTC 02:15（北京时间 10:15）一次。
-- **执行流程**：从 Google Drive 恢复数据库 -> 拉取最新官方榜单 -> 排位差值比对 -> 生成静态 JSON API（滚动 7 天窗口，超窗口文件自动清理）-> 回写数据库到 Google Drive -> 提交 `docs/` 并部署 GitHub Pages。
-- **唯一真相源**：完整历史在 Google Drive 上的 SQLite 数据库，`docs/` 里的 JSON 只是发布产物；每月 2 号自动把上月数据打包成 `archive-YYYY-MM` Release。
+- **执行流程**：3 分片并行采集（核心国与长尾国交错分配）-> 合并去重并压缩为按日分区文件 `YYYY-MM-DD/{app_store,play}.jsonl.zst` -> 从 GitHub Actions Cache 恢复近期分区并由 Google Drive 增量补齐缺失的 30 天分区 -> 现场拼装 30 天临时热库（SQLite）-> 运行 `pytest` 并导出静态 JSON API（滚动 7 天窗口，自动清理超窗文件，trend 仅保留近 30 天活跃的 Top 100 应用）-> 提交 `docs/` 并部署 GitHub Pages -> 发布完成后仅上传当天 2 个 `.jsonl.zst` 分区文件至 Google Drive（失败时保留 14 天 fallback artifact）。
+- **唯一真相源**：完整历史以按日 `.jsonl.zst` 分区文件保存在私有 Google Drive 中，`docs/` 里的 JSON 只是发布产物；`.github/workflows/archive_monthly.yml` 每月 2 号按月流式拉取分区并打包成 `archive-YYYY-MM` Release。
 - 全程**无需自建服务器或常驻进程**，完全依托云端完成。

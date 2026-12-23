@@ -114,6 +114,39 @@ class TrendCapTest(unittest.TestCase):
         self.assertEqual(len(export_static.cap_trend_points(trends, limit=90)["1"]), 1)
 
 
+class TrendPruneTest(unittest.TestCase):
+    def test_prunes_stale_apps_and_strips_genres(self):
+        trends = {
+            "stale": [{"date": "2026-09-10", "best_rank": 5, "genres": "游戏", "name": "Old"}],
+            "recent": [{"date": "2026-12-01", "best_rank": 3, "genres": "社交", "name": "Keep"}],
+            "empty": [],
+        }
+        pruned = export_static.prune_trend_entries(
+            trends, latest_date="2026-12-09", stale_days=30, max_apps=100
+        )
+        self.assertNotIn("stale", pruned)
+        self.assertNotIn("empty", pruned)
+        self.assertIn("recent", pruned)
+        self.assertNotIn("genres", pruned["recent"][0])
+        self.assertEqual(pruned["recent"][0]["name"], "Keep")
+
+    def test_caps_max_apps_prioritizing_active_ids(self):
+        trends = {
+            "active_b": [{"date": "2026-12-01", "best_rank": 10, "name": "B"}],
+            "older_1": [{"date": "2026-12-05", "best_rank": 1, "name": "O1"}],
+            "newer_2": [{"date": "2026-12-09", "best_rank": 2, "name": "N2"}],
+            "newer_3": [{"date": "2026-12-08", "best_rank": 3, "name": "N3"}],
+        }
+        pruned = export_static.prune_trend_entries(
+            trends,
+            latest_date="2026-12-09",
+            stale_days=30,
+            max_apps=2,
+            active_ids=["active_b"],
+        )
+        self.assertEqual(list(pruned.keys()), ["active_b", "newer_2"])
+
+
 class ExportWindowIntegrationTest(unittest.TestCase):
     def test_export_prunes_and_filters_dates(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -372,6 +405,46 @@ class ExportWindowIntegrationTest(unittest.TestCase):
             self.assertEqual(ios_fp["meta"]["101"], ["App 101", "Dev", "u1"])
             self.assertEqual(play_fp["apps"]["com.one"], [["us", "free", "all", 1]])
             self.assertEqual(play_fp["meta"]["com.one"], ["Play One", "PDev", "p1"])
+
+    def test_export_prunes_stale_trend_apps_and_writes_compact_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root / "test.db"
+            _make_db(db_path, ["2026-12-09"])
+            out = root / "docs"
+            trend_file = out / "api" / "trend" / "app_store_us_free.json"
+            trend_file.parent.mkdir(parents=True, exist_ok=True)
+            trend_file.write_text(
+                json.dumps(
+                    {
+                        "app_ids": ["9999", "8888"],
+                        "store": "app_store",
+                        "country": "us",
+                        "chart": "free",
+                        "trends": {
+                            "9999": [{"date": "2026-09-10", "best_rank": 1, "genres": "总榜", "name": "Stale App"}],
+                            "8888": [{"date": "2026-12-08", "best_rank": 2, "genres": "总榜", "name": "Recent App"}],
+                        },
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            export_static.export_static_site(db_path, out, dates_limit=1, keep_days=7)
+
+            raw_trend = trend_file.read_text(encoding="utf-8")
+            self.assertNotIn(", ", raw_trend)
+            trend_data = json.loads(raw_trend)
+            self.assertNotIn("9999", trend_data["trends"])
+            self.assertIn("8888", trend_data["trends"])
+            self.assertIn("1001", trend_data["trends"])
+            for pts in trend_data["trends"].values():
+                for pt in pts:
+                    self.assertNotIn("genres", pt)
+
+            raw_rank = (out / "api" / "rankings" / "app_store_us_free_2026-12-09.json").read_text(encoding="utf-8")
+            self.assertNotIn(", ", raw_rank)
 
 
 if __name__ == "__main__":

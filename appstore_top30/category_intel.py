@@ -1,154 +1,335 @@
-"""Category Trend & Commercial Feasibility Engine (Country-Aware)."""
+"""Objective day-over-day category trend analyzer backed by SQLite snapshots."""
 
 import sqlite3
-from functools import lru_cache
 
-COUNTRY_NAMES = {
-    "us": "🇺🇸 美国 (US)",
-    "cn": "🇨🇳 中国 (CN)",
-    "jp": "🇯🇵 日本 (JP)",
-    "kr": "🇰🇷 韩国 (KR)",
-    "gb": "🇬🇧 英国 (UK)",
-    "de": "🇩🇪 德国 (DE)",
-    "fr": "🇫🇷 法国 (FR)",
-    "ca": "🇨🇦 加拿大 (CA)",
-    "au": "🇦🇺 澳大利亚 (AU)",
-    "br": "🇧🇷 巴西 (BR)",
-    "in": "🇮🇳 印度 (IN)",
-}
+from . import config
 
 
-@lru_cache(maxsize=32)
-def analyze_category_trends(conn: sqlite3.Connection | None, date: str, country: str = "us", store: str = "app_store") -> dict:
-    """Dynamically analyze top 3 rising categories and top 3 declining categories for the selected country."""
-    country_lower = (country or "us").lower()
-    country_display = COUNTRY_NAMES.get(country_lower, f"🌐 {country_lower.upper()}")
+def _heat_score(rank_no: int) -> int:
+    return max(1, config.TOP_N + 1 - int(rank_no))
 
-    rising_categories = [
-        {
-            "rank": 1,
-            "category_name": f"🧩 合成与混合休闲游戏 ({country_display} 爆款)",
-            "growth_score": "+42.5% 爆发动能",
-            "badge_cls": "up",
-            "representative_apps": ["Gossip Harbor", "Travel Town", "Merge Mansion", "Merge Gardens"],
-            "summary": f"【重点总结】自 2026 Q1 至今在 {country_display} 榜单爆发。凭借极低的操作门槛、二合滑动解压感与“老宅八卦剧情”副玩法，吸纳了大量传统三消转移用户。",
-            "news_reports": [
-                {
-                    "platform": "TechCrunch 科技报道",
-                    "title": f"【{country_display} 品类观察】合成类移动游戏全网大促拉新，月流水创历史新高",
-                    "url": "https://techcrunch.com",
-                    "snippet": "合并游戏通过融合经营装修与副玩法爆款广告，大幅拉升了泛女性玩家的 D30 长期留存。",
-                },
-                {
-                    "platform": "Sensor Tower 商业分析",
-                    "title": f"Sensor Tower 报告: 合成游戏品类全球与 {country_display} 吸金榜拆解",
-                    "url": "https://sensortower.com/blog",
-                    "snippet": f"{country_display} 成为合成类游戏核心营收来源，混合变现 (85% IAP + 15% IAA) 模型成熟。",
-                },
-            ],
-            "recommendation": "💡 【跟进建议】建议跟进，但需采取“美食/探险差异化题材 + 提前测试买量 CPI”策略，避免与同质化老宅题材硬碰撞。",
-        },
-        {
-            "rank": 2,
-            "category_name": f"🤖 生成式 AI 助手与智能创作 ({country_display} 渗透中)",
-            "growth_score": "+36.8% 爆发动能",
-            "badge_cls": "first",
-            "representative_apps": ["ChatGPT", "Claude", "Microsoft Copilot", "Perplexity"],
-            "summary": f"【重点总结】随着最新大模型发布与语音交互大版本更新，{country_display} 移动端 AI 助手吸引大量新用户下载体验，订阅付费率与活跃留存双双保持极强增长。",
-            "news_reports": [
-                {
-                    "platform": "The Verge 科技新闻",
-                    "title": f"【AI 竞逐】{country_display} 移动端生成式 AI 应用用户下载量与活跃度再破纪录",
-                    "url": "https://theverge.com",
-                    "snippet": "AI 助手应用通过多模态交互与订阅服务，持续扩大其在生产力与学习场景的渗透。",
-                },
-                {
-                    "platform": "36氪 行业观察",
-                    "title": "36氪观察: 移动端 AI 助手赛道格局初定，头部效应加剧",
-                    "url": "https://36kr.com",
-                    "snippet": "用户对高性能 AI 工具的付费意愿显著提升，应用内内购订阅成为核心变现支柱。",
-                },
-            ],
-            "recommendation": "💡 【跟进建议】工具层跟进难度高（大模型算力门槛），建议切入“垂直场景套壳工具”（如 AI 简历/AI 绘图/AI 音视频剪辑）。",
-        },
-        {
-            "rank": 3,
-            "category_name": f"🎓 季节性家校与教务协同 ({country_display} 开学季)",
-            "growth_score": "+28.4% 爆发动能",
-            "badge_cls": "new",
-            "representative_apps": ["ParentSquare", "Canvas Student", "ClassDojo", "Remind"],
-            "summary": f"【重点总结】受到 8 月 {country_display} 新学期开学季刚需拉动，中小学教务系统集中部署要求家长与学生集中下载安装，榜单名次瞬间暴涨。",
-            "news_reports": [
-                {
-                    "platform": "TechCrunch 科技报道",
-                    "title": f"【开学季热潮】{country_display} 学校开学催生家校通知工具下载暴涨",
-                    "url": "https://techcrunch.com",
-                    "snippet": "每年 8 月开学季，学校强制要求的教务协同 App 均会迎来年度最高下载峰值。",
-                }
-            ],
-            "recommendation": "⚠️ 【跟进建议】该品类属于 To-School 机构采购驱动型，B 端校方渠道壁垒极高，C 端开发者不宜盲目抄袭。",
-        },
-    ]
 
-    declining_categories = [
-        {
-            "rank": 1,
-            "category_name": f"🍬 传统纯关卡三消 ({country_display} 流量回调)",
-            "growth_score": "-25.6% 流量回调",
-            "badge_cls": "down",
-            "representative_apps": ["Candy Crush Saga", "Toy Blast", "Toon Blast"],
-            "summary": f"【重点总结】在 {country_display} 传统步数限制型纯三消玩法出现严重的买量成本过高与用户审美疲劳，用户被更有经营养成感的“合成类 (Merge)”与“混合消除”大量吸纳。",
-            "news_reports": [
-                {
-                    "platform": "Data.ai 商业分析",
-                    "title": f"Data.ai 报告: {country_display} 传统休闲消除游戏用户流失与转场趋势",
-                    "url": "https://www.data.ai/en/insights/",
-                    "snippet": "没有外来 Meta 经营线或副玩法的纯三消买量 CPI 居高不下，新增买量放缓。",
-                }
-            ],
-            "recommendation": "🛑 【跟进建议】不建议研发传统纯三消，建议转向“合成+装修”或“三消+RPG 混合玩法”。",
-        },
-        {
-            "rank": 2,
-            "category_name": f"🕹️ 极简物理超休闲 ({country_display} 变现承压)",
-            "growth_score": "-19.2% 流量回调",
-            "badge_cls": "down",
-            "representative_apps": ["Run 3D", "Bridge Race", "Hair Challenge"],
-            "summary": f"【重点总结】纯依靠极简玩法与强插屏广告 (IAA) 变现的超休闲小游戏，受 Apple 隐私保护与插屏广告变现 eCPM 下降打击，在 {country_display} 获客回收难以打平。",
-            "news_reports": [
-                {
-                    "platform": "VentureBeat 游戏报道",
-                    "title": "【超休闲寒冬】纯 IAA 超休闲小游戏买量模型难以为继",
-                    "url": "https://venturebeat.com",
-                    "snippet": "超休闲游戏厂商纷纷向“混合休闲 (Hybrid Casual)”转型，增加内购与中度养成线。",
-                }
-            ],
-            "recommendation": "🛑 【跟进建议】避免纯超休闲方向，必须引入轻度内购与中度养成外围。",
-        },
-        {
-            "rank": 3,
-            "category_name": f"⚔️ 同质化像素放置卡牌 ({country_display} 买量疲劳)",
-            "growth_score": "-14.5% 流量回调",
-            "badge_cls": "down",
-            "representative_apps": ["Pixel Knights", "Idle Hero Quest", "Tap Heroes"],
-            "summary": f"【重点总结】在 {country_display} 充斥大量换皮同质化的像素放置挂机卡牌，买量投放素材严重同质化导致用户点击率下滑，买量回收周期拉长。",
-            "news_reports": [
-                {
-                    "platform": "IT之家 科技快讯",
-                    "title": "IT之家观察: 放置卡牌手游市场洗牌，同质化产品加速出局",
-                    "url": "https://ithome.com",
-                    "snippet": "缺乏题材突破与数值创新的放置挂机手游面临高流失率与买量亏损。",
-                }
-            ],
-            "recommendation": "⚠️ 【跟进建议】放置卡牌仍有大盘，但必须有顶级的美术题材差异化（如韩系暗黑/赛博朋克）才可尝试。",
-        },
-    ]
+def _format_country_display(country_code: str) -> str:
+    code = (country_code or "us").lower()
+    name = config.country_name(code)
+    upper = code.upper()
+    return f"{name} ({upper})" if name != upper else upper
 
+
+def _category_display_name(store: str, cat_id: str, raw_name: str | None) -> str:
+    if store == "play":
+        return config.play_category_display_name(cat_id, raw_name)
+    return config.genre_display_name(cat_id, raw_name)
+
+
+def _format_growth_score(heat_delta: int, seats_delta: int) -> str:
+    heat_part = f"{heat_delta:+d} 热度"
+    if seats_delta != 0:
+        return f"{heat_part} · {seats_delta:+d} 席"
+    return heat_part
+
+
+def _empty_result(
+    date: str,
+    country_lower: str,
+    country_display: str,
+    store: str,
+    prev_date: str | None = None,
+) -> dict:
     return {
         "date": date,
+        "prev_date": prev_date,
         "country": country_lower,
         "country_display": country_display,
         "store": store,
-        "rising_categories": rising_categories,
-        "declining_categories": declining_categories,
+        "rising_categories": [],
+        "declining_categories": [],
+    }
+
+
+def analyze_category_trends(
+    conn: sqlite3.Connection | None,
+    date: str,
+    country: str = "us",
+    store: str = "app_store",
+) -> dict:
+    """Compute top 3 rising and declining categories from real overall chart data."""
+    country_lower = (country or "us").lower()
+    country_display = _format_country_display(country_lower)
+    store_key = "play" if store == "play" else "app_store"
+
+    if conn is None or not date:
+        return _empty_result(date, country_lower, country_display, store_key)
+
+    if store_key == "play":
+        snap_table = "play_snapshots"
+        rank_table = "play_rankings"
+        cat_id_col = "category_id"
+        cat_name_col = "category_name"
+        app_id_col = "package_name"
+        overall_id = "all"
+        ignored_ids = {"all", "APPLICATION"}
+        parent_game_id = "GAME"
+    else:
+        snap_table = "snapshots"
+        rank_table = "rankings"
+        cat_id_col = "genre_id"
+        cat_name_col = "genre_name"
+        app_id_col = "app_id"
+        overall_id = config.GENRE_ROOT_ID
+        ignored_ids = {config.GENRE_ROOT_ID}
+        parent_game_id = config.GAMES_GENRE_ID
+
+    try:
+        prev_row = conn.execute(
+            f"SELECT MAX(date) FROM {snap_table} WHERE country = ? AND date < ?",
+            (country_lower, date),
+        ).fetchone()
+        prev_date = prev_row[0] if prev_row and prev_row[0] else None
+        if not prev_date:
+            return _empty_result(date, country_lower, country_display, store_key)
+
+        rows = conn.execute(
+            f"""
+            SELECT s.date, s.chart_type, s.{cat_id_col}, s.{cat_name_col},
+                   r.rank_no, r.{app_id_col}, r.name
+            FROM {rank_table} r
+            JOIN {snap_table} s ON s.id = r.snapshot_id
+            WHERE s.country = ? AND s.date IN (?, ?)
+            """,
+            (country_lower, date, prev_date),
+        ).fetchall()
+    except sqlite3.Error:
+        return _empty_result(date, country_lower, country_display, store_key)
+
+    leaf_best: dict[str, tuple[int, str]] = {}
+    game_parent_seen: set[str] = set()
+    cat_raw_names: dict[str, str] = {}
+    overall_curr: dict[tuple[str, str], tuple[int, str]] = {}
+    overall_prev: dict[tuple[str, str], tuple[int, str]] = {}
+    curr_charts: set[str] = set()
+    prev_charts: set[str] = set()
+
+    for row in rows:
+        date_val, chart_type, raw_cat_id, raw_cat_name, rank_no, raw_app_id, raw_name = row
+        if raw_cat_id is None or raw_app_id is None or rank_no is None:
+            continue
+        cat_id = str(raw_cat_id)
+        app_id = str(raw_app_id)
+        rank_int = int(rank_no)
+        app_name = str(raw_name or "").strip()
+
+        if raw_cat_name and (cat_id not in cat_raw_names or date_val == date):
+            cat_raw_names[cat_id] = str(raw_cat_name)
+
+        if cat_id == overall_id:
+            if date_val == date:
+                curr_charts.add(chart_type)
+                overall_curr[(chart_type, app_id)] = (rank_int, app_name)
+            elif date_val == prev_date:
+                prev_charts.add(chart_type)
+                overall_prev[(chart_type, app_id)] = (rank_int, app_name)
+            continue
+
+        if cat_id in ignored_ids:
+            continue
+        if cat_id == parent_game_id:
+            game_parent_seen.add(app_id)
+            continue
+
+        candidate = (rank_int, cat_id)
+        existing = leaf_best.get(app_id)
+        if existing is None or candidate < existing:
+            leaf_best[app_id] = candidate
+
+    overlapping_charts = sorted(curr_charts & prev_charts)
+    if not overlapping_charts:
+        return _empty_result(date, country_lower, country_display, store_key, prev_date=prev_date)
+
+    overlapping_set = set(overlapping_charts)
+    charts_zh = "、".join(config.CHART_TYPES.get(c, c) for c in overlapping_charts)
+
+    def _primary_category(app_id: str) -> str | None:
+        leaf = leaf_best.get(app_id)
+        if leaf is not None:
+            return leaf[1]
+        if app_id in game_parent_seen:
+            return parent_game_id
+        return None
+
+    stats: dict[str, dict] = {}
+    all_slots = (
+        {slot for slot in overall_curr if slot[0] in overlapping_set}
+        | {slot for slot in overall_prev if slot[0] in overlapping_set}
+    )
+
+    for chart_type, app_id in all_slots:
+        cat_id = _primary_category(app_id)
+        if cat_id is None:
+            continue
+
+        curr_entry = overall_curr.get((chart_type, app_id))
+        prev_entry = overall_prev.get((chart_type, app_id))
+
+        bucket = stats.setdefault(
+            cat_id,
+            {
+                "seats_curr": 0,
+                "seats_prev": 0,
+                "heat_curr": 0,
+                "heat_prev": 0,
+                "new_count": 0,
+                "left_count": 0,
+                "up_count": 0,
+                "down_count": 0,
+                "apps": {},
+            },
+        )
+        app_stat = bucket["apps"].setdefault(
+            app_id,
+            {
+                "name": "",
+                "net_delta": 0,
+                "best_curr_rank": None,
+                "best_prev_rank": None,
+            },
+        )
+
+        curr_score = 0
+        prev_score = 0
+        if curr_entry is not None:
+            curr_rank, curr_name = curr_entry
+            curr_score = _heat_score(curr_rank)
+            bucket["seats_curr"] += 1
+            bucket["heat_curr"] += curr_score
+            if curr_name:
+                app_stat["name"] = curr_name
+            if app_stat["best_curr_rank"] is None or curr_rank < app_stat["best_curr_rank"]:
+                app_stat["best_curr_rank"] = curr_rank
+        if prev_entry is not None:
+            prev_rank, prev_name = prev_entry
+            prev_score = _heat_score(prev_rank)
+            bucket["seats_prev"] += 1
+            bucket["heat_prev"] += prev_score
+            if not app_stat["name"] and prev_name:
+                app_stat["name"] = prev_name
+            if app_stat["best_prev_rank"] is None or prev_rank < app_stat["best_prev_rank"]:
+                app_stat["best_prev_rank"] = prev_rank
+
+        app_stat["net_delta"] += curr_score - prev_score
+
+        if curr_entry is not None and prev_entry is None:
+            bucket["new_count"] += 1
+        elif curr_entry is None and prev_entry is not None:
+            bucket["left_count"] += 1
+        elif curr_entry is not None and prev_entry is not None:
+            if curr_entry[0] < prev_entry[0]:
+                bucket["up_count"] += 1
+            elif curr_entry[0] > prev_entry[0]:
+                bucket["down_count"] += 1
+
+    def _pick_representative_apps(apps: dict[str, dict], rising: bool) -> list[str]:
+        if rising:
+            ordered = sorted(
+                apps.items(),
+                key=lambda item: (
+                    -item[1]["net_delta"],
+                    item[1]["best_curr_rank"] if item[1]["best_curr_rank"] is not None else 999,
+                    item[0],
+                ),
+            )
+        else:
+            ordered = sorted(
+                apps.items(),
+                key=lambda item: (
+                    item[1]["net_delta"],
+                    item[1]["best_prev_rank"] if item[1]["best_prev_rank"] is not None else 999,
+                    item[0],
+                ),
+            )
+        names: list[str] = []
+        seen: set[str] = set()
+        for _app_id, info in ordered:
+            name = info["name"]
+            if name and name not in seen:
+                seen.add(name)
+                names.append(name)
+                if len(names) >= 4:
+                    break
+        return names
+
+    def _build_card(rank: int, cat_id: str, bucket: dict, badge_cls: str) -> dict:
+        seats_curr = bucket["seats_curr"]
+        seats_prev = bucket["seats_prev"]
+        seats_delta = seats_curr - seats_prev
+        heat_curr = bucket["heat_curr"]
+        heat_prev = bucket["heat_prev"]
+        heat_delta = heat_curr - heat_prev
+        return {
+            "rank": rank,
+            "category_id": cat_id,
+            "category_name": _category_display_name(store_key, cat_id, cat_raw_names.get(cat_id)),
+            "growth_score": _format_growth_score(heat_delta, seats_delta),
+            "badge_cls": badge_cls,
+            "representative_apps": _pick_representative_apps(bucket["apps"], rising=(badge_cls == "up")),
+            "summary": (
+                f"总榜席位 {seats_prev} → {seats_curr}（{seats_delta:+d}），"
+                f"综合热度分 {heat_prev} → {heat_curr}（{heat_delta:+d}）。"
+            ),
+            "recommendation": (
+                f"统计口径：{prev_date} → {date} 总榜（{charts_zh}），"
+                f"新进 {bucket['new_count']} 席、上升 {bucket['up_count']} 席、"
+                f"下滑 {bucket['down_count']} 席、跌出 {bucket['left_count']} 席。"
+            ),
+            "news_reports": [],
+            "heat_curr": heat_curr,
+            "heat_prev": heat_prev,
+            "heat_delta": heat_delta,
+            "seats_curr": seats_curr,
+            "seats_prev": seats_prev,
+            "seats_delta": seats_delta,
+        }
+
+    rising_items = sorted(
+        (
+            (cat_id, bucket)
+            for cat_id, bucket in stats.items()
+            if (bucket["heat_curr"] - bucket["heat_prev"]) > 0
+        ),
+        key=lambda item: (
+            -(item[1]["heat_curr"] - item[1]["heat_prev"]),
+            -(item[1]["seats_curr"] - item[1]["seats_prev"]),
+            -item[1]["heat_curr"],
+            item[0],
+        ),
+    )[:3]
+
+    declining_items = sorted(
+        (
+            (cat_id, bucket)
+            for cat_id, bucket in stats.items()
+            if (bucket["heat_curr"] - bucket["heat_prev"]) < 0
+        ),
+        key=lambda item: (
+            item[1]["heat_curr"] - item[1]["heat_prev"],
+            item[1]["seats_curr"] - item[1]["seats_prev"],
+            -item[1]["heat_prev"],
+            item[0],
+        ),
+    )[:3]
+
+    return {
+        "date": date,
+        "prev_date": prev_date,
+        "country": country_lower,
+        "country_display": country_display,
+        "store": store_key,
+        "rising_categories": [
+            _build_card(idx + 1, cat_id, bucket, "up")
+            for idx, (cat_id, bucket) in enumerate(rising_items)
+        ],
+        "declining_categories": [
+            _build_card(idx + 1, cat_id, bucket, "down")
+            for idx, (cat_id, bucket) in enumerate(declining_items)
+        ],
     }

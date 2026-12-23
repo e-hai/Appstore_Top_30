@@ -94,6 +94,79 @@ class DbTest(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_get_latest_date(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "test.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                self.assertIsNone(db.get_latest_date(conn, store="app_store"))
+                self.assertIsNone(db.get_latest_date(conn, store="play"))
+
+                with conn:
+                    db.replace_snapshot(
+                        conn,
+                        "2026-08-05",
+                        "north_america",
+                        "us",
+                        "free",
+                        "36",
+                        "总榜",
+                        [_row(1, 1)],
+                        "2026-08-05T00:00:00+08:00",
+                    )
+                    db.replace_snapshot(
+                        conn,
+                        "2026-08-07",
+                        "north_america",
+                        "us",
+                        "free",
+                        "36",
+                        "总榜",
+                        [_row(2, 1)],
+                        "2026-08-07T00:00:00+08:00",
+                    )
+                self.assertEqual(db.get_latest_date(conn), "2026-08-07")
+                self.assertIsNone(db.get_latest_date(conn, store="play"))
+
+                play_row = {
+                    "app_id": "com.example.one",
+                    "rank": 1,
+                    "name": "One",
+                    "developer": "Dev",
+                    "price_amount": 0.0,
+                    "currency": "USD",
+                    "rating": 4.5,
+                    "rating_count": None,
+                }
+                with conn:
+                    db.replace_play_snapshot(
+                        conn,
+                        "2026-08-06",
+                        "north_america",
+                        "us",
+                        "free",
+                        "GAME",
+                        "游戏",
+                        [play_row],
+                        "2026-08-06T00:00:00+08:00",
+                    )
+                    db.replace_play_snapshot(
+                        conn,
+                        "2026-08-08",
+                        "north_america",
+                        "us",
+                        "free",
+                        "GAME",
+                        "游戏",
+                        [play_row],
+                        "2026-08-08T00:00:00+08:00",
+                    )
+                self.assertEqual(db.get_latest_date(conn, store="play"), "2026-08-08")
+                self.assertEqual(db.get_latest_date(conn, store="app_store"), "2026-08-07")
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

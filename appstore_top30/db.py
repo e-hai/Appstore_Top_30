@@ -421,6 +421,12 @@ def list_dates(conn: sqlite3.Connection, store: str = "app_store") -> list[str]:
     return [row["date"] for row in rows]
 
 
+def get_latest_date(conn: sqlite3.Connection, store: str = "app_store") -> str | None:
+    table = "snapshots" if store == "app_store" else "play_snapshots"
+    row = conn.execute(f"SELECT MAX(date) AS d FROM {table}").fetchone()
+    return row["d"] if row and row["d"] else None
+
+
 def get_previous_date(
     conn: sqlite3.Connection,
     date: str,

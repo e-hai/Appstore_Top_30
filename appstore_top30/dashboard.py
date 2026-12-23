@@ -464,7 +464,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             rows = conn.execute(
                 """
                 SELECT DISTINCT r.package_name AS app_id, r.name, r.rank_no,
-                                s.country, s.chart_type, s.category_name AS genre_name, a.icon_url
+                                s.country, s.chart_type, s.category_id AS genre_id,
+                                s.category_name AS genre_name, a.icon_url
                 FROM play_rankings r
                 JOIN play_snapshots s ON s.id = r.snapshot_id
                 LEFT JOIN play_apps a ON a.package_name = r.package_name
@@ -477,7 +478,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             rows = conn.execute(
                 """
                 SELECT DISTINCT r.app_id, r.name, r.rank_no,
-                                s.country, s.chart_type, s.genre_name, a.icon_url
+                                s.country, s.chart_type, s.genre_id,
+                                s.genre_name, a.icon_url
                 FROM rankings r
                 JOIN snapshots s ON s.id = r.snapshot_id
                 LEFT JOIN apps a ON a.app_id = r.app_id
@@ -496,13 +498,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "icon_url": row["icon_url"],
                     "entries": []
                 }
+            genre_id = str(row["genre_id"])
             apps_map[aid]["entries"].append({
                 "country": row["country"],
                 "chart": row["chart_type"],
+                "genre_id": genre_id,
                 "genre": (
-                    config.play_category_display_name(row["genre_name"])
+                    config.play_category_display_name(genre_id, row["genre_name"])
                     if store == "play"
-                    else config.genre_display_name(row["genre_name"])
+                    else config.genre_display_name(genre_id, row["genre_name"])
                 ),
                 "rank": row["rank_no"]
             })

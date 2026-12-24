@@ -3,7 +3,7 @@
   "info": {
     "title": "App Store & Google Play Top 30 开放数据 API",
     "version": "1.0.0",
-    "description": "全球 39 个国家/地区 App Store 与 Google Play 每日榜单 Top 30、品类大盘趋势、20 休闲游戏大厂产品矩阵及多维商业归因分析数据开放接口。\n\n### 接入特性\n- **零依赖 & 纯静态**：所有接口均为预构建的标准 JSON 静态文件，依托全球 CDN 托管。\n- **跨域支持**：全量支持 CORS (`Access-Control-Allow-Origin: *`)，前端与后端可直接发起 HTTP GET 请求。\n- **零鉴权**：开放式访问，无需 API Key 或 Token。",
+    "description": "全球 145 个国家/地区（39 个核心市场含细分品类 + 106 个长尾市场总榜）App Store 与 Google Play 每日榜单 Top 30、品类大盘趋势与客观排位异动分析数据开放接口。\n\n### 接入特性\n- **零依赖 & 纯静态**：所有接口均为预构建的标准 JSON 静态文件，依托全球 CDN 托管。\n- **跨域支持**：全量支持 CORS (`Access-Control-Allow-Origin: *`)，前端与后端可直接发起 HTTP GET 请求。\n- **零鉴权**：开放式访问，无需 API Key 或 Token。",
     "contact": {
       "name": "App Store Top 30 Project",
       "url": "https://e-hai.github.io/Appstore_Top_30"
@@ -33,19 +33,19 @@
                   "dates": [
                     {
                       "date": "2026-10-30",
-                      "countries": 39,
-                      "snapshots": 10980,
-                      "entries": 282932,
+                      "countries": 145,
+                      "snapshots": 11121,
+                      "entries": 301969,
                       "stores": {
                         "app_store": {
-                          "countries": 39,
-                          "snapshots": 5382,
-                          "entries": 143465
+                          "countries": 139,
+                          "snapshots": 5234,
+                          "entries": 152585
                         },
                         "play": {
-                          "countries": 39,
-                          "snapshots": 5598,
-                          "entries": 139467
+                          "countries": 145,
+                          "snapshots": 5887,
+                          "entries": 149384
                         }
                       }
                     }
@@ -106,7 +106,7 @@
               "type": "string",
               "example": "us"
             },
-            "description": "ISO 两位国家代码 (如 us, jp, kr, cn 等)"
+            "description": "ISO 两位国家代码 (如 us, jp, kr, gb, de 等)"
           },
           {
             "name": "chart",
@@ -279,7 +279,7 @@
         ],
         "responses": {
           "200": {
-            "description": "返回该国家/榜单 Top 100 应用的多日最佳排位历史轨迹"
+            "description": "返回该国家/榜单活跃 Top 100 应用（近 30 天内在榜，单应用最多保留 90 天）的多日最佳排位历史轨迹"
           }
         }
       }
@@ -312,7 +312,7 @@
         ],
         "responses": {
           "200": {
-            "description": "返回细分品类综合热度与榜单占比趋势"
+            "description": "返回 39 个核心市场基于日环比总榜席位与热度分变动计算的飙升与回调细分品类 Top 3"
           }
         }
       }

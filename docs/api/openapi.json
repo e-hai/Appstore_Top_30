@@ -340,6 +340,30 @@
           }
         }
       }
+    },
+    "/api/app_meta/{store}.json": {
+      "get": {
+        "summary": "获取最新一天应用轻量级规范元数据索引（不含 description / release_notes 长文本）",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "app_store",
+                "play"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回按 app_id 索引的开发者 ID（Play 统一映射到 artist_id）、主体名、官网 URL、首发/更新日期、版本号、年龄分级、主副分类等轻量化元数据；Play 端额外包含 short_description、support_email、privacy_policy_url、rating_count、histogram（1★–5★ 分布）、installs、real_installs、iap_range、ad_supported。完整 description 与 release_notes 保存在 Google Drive 按日分区 app_meta_{store}.jsonl.zst 中"
+          }
+        }
+      }
     }
   }
 }

@@ -579,6 +579,19 @@ def generate_openapi_spec(base_url: str = "https://e-hai.github.io/Appstore_Top_
                         }
                     }
                 }
+            },
+            "/api/app_meta/{store}.json": {
+                "get": {
+                    "summary": "获取最新一天应用轻量级规范元数据索引（不含 description / release_notes 长文本）",
+                    "parameters": [
+                        {"name": "store", "in": "path", "required": True, "schema": {"type": "string", "enum": ["app_store", "play"]}}
+                    ],
+                    "responses": {
+                        "200": {
+                            "description": "返回按 app_id 索引的开发者 ID（Play 统一映射到 artist_id）、主体名、官网 URL、首发/更新日期、版本号、年龄分级、主副分类等轻量化元数据；Play 端额外包含 short_description、support_email、privacy_policy_url、rating_count、histogram（1★–5★ 分布）、installs、real_installs、iap_range、ad_supported。完整 description 与 release_notes 保存在 Google Drive 按日分区 app_meta_{store}.jsonl.zst 中"
+                        }
+                    }
+                }
             }
         }
     }
@@ -621,6 +634,94 @@ def generate_footprint_json(
     for entries in apps.values():
         entries.sort(key=lambda e: (e[3], e[0], e[1], e[2]))
     return {"store": store, "date": date, "apps": apps, "meta": meta}
+
+
+def generate_app_meta_json(
+    conn: sqlite3.Connection,
+    store: str,
+    fallback_date: str = "",
+) -> dict:
+    """Build lightweight latest-day app metadata index (excludes description & release_notes)."""
+    try:
+        rows = conn.execute(
+            """
+            SELECT app_id, name, bundle_id, artist_id, artist_name,
+                   seller_name, seller_url, release_date,
+                   current_version_release_date, version,
+                   content_advisory_rating, primary_genre,
+                   genres, genre_ids, source_country, snapshot_date,
+                   short_description, support_email, privacy_policy_url,
+                   rating_count, histogram, installs, real_installs,
+                   iap_range, ad_supported
+            FROM app_metadata
+            WHERE store = ?
+            ORDER BY app_id
+            """,
+            (store,),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {"store": store, "date": fallback_date, "count": 0, "apps": {}}
+
+    apps: dict[str, dict] = {}
+    max_date = ""
+    for row in rows:
+        snap_date = str(row[15] or "")
+        if snap_date > max_date:
+            max_date = snap_date
+        entry = {
+            "name": str(row[1] or ""),
+            "bundle_id": str(row[2] or ""),
+            "artist_id": str(row[3] or ""),
+            "artist_name": str(row[4] or ""),
+            "seller_name": str(row[5] or ""),
+            "seller_url": str(row[6] or ""),
+            "release_date": str(row[7] or ""),
+            "current_version_release_date": str(row[8] or ""),
+            "version": str(row[9] or ""),
+            "content_advisory_rating": str(row[10] or ""),
+            "primary_genre_name": str(row[11] or ""),
+            "genres": db.decode_meta_list(row[12]),
+            "genre_ids": db.decode_meta_list(row[13]),
+            "source_country": str(row[14] or ""),
+            "snapshot_date": snap_date,
+        }
+        if store == "play":
+            entry["short_description"] = str(row[16] or "")
+            entry["support_email"] = str(row[17] or "")
+            entry["privacy_policy_url"] = str(row[18] or "")
+            entry["rating_count"] = db._to_optional_int(row[19])
+            entry["histogram"] = db.decode_meta_int_list(row[20])
+            entry["installs"] = str(row[21] or "")
+            entry["real_installs"] = db._to_optional_int(row[22])
+            entry["iap_range"] = str(row[23] or "")
+            entry["ad_supported"] = db._to_optional_bool(row[24])
+        else:
+            if row[16]:
+                entry["short_description"] = str(row[16])
+            if row[17]:
+                entry["support_email"] = str(row[17])
+            if row[18]:
+                entry["privacy_policy_url"] = str(row[18])
+            if row[19] is not None:
+                entry["rating_count"] = db._to_optional_int(row[19])
+            hist = db.decode_meta_int_list(row[20])
+            if hist:
+                entry["histogram"] = hist
+            if row[21]:
+                entry["installs"] = str(row[21])
+            if row[22] is not None:
+                entry["real_installs"] = db._to_optional_int(row[22])
+            if row[23]:
+                entry["iap_range"] = str(row[23])
+            if row[24] is not None:
+                entry["ad_supported"] = db._to_optional_bool(row[24])
+        apps[str(row[0])] = entry
+    return {
+        "store": store,
+        "date": max_date or fallback_date,
+        "count": len(apps),
+        "apps": apps,
+    }
 
 
 def generate_meta_json(conn: sqlite3.Connection, date: str | None, store: str) -> dict:
@@ -991,6 +1092,21 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0, keep_
                 fp_payload = generate_footprint_json(cached_days.get((fp_date, store), {}), store, fp_date)
                 (footprint_dir / f"{store}.json").write_text(
                     json.dumps(fp_payload, ensure_ascii=False, separators=(",", ":")),
+                    encoding="utf-8",
+                )
+
+        # Export compact lightweight app metadata index (excludes description/release_notes)
+        app_meta_dir = api_dir / "app_meta"
+        for store in ("app_store", "play"):
+            meta_payload = generate_app_meta_json(
+                conn,
+                store,
+                fallback_date=max(recent_dates) if recent_dates else "",
+            )
+            if meta_payload["count"] > 0:
+                app_meta_dir.mkdir(exist_ok=True)
+                (app_meta_dir / f"{store}.json").write_text(
+                    json.dumps(meta_payload, ensure_ascii=False, separators=(",", ":")),
                     encoding="utf-8",
                 )
 

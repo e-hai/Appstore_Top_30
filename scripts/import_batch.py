@@ -18,7 +18,7 @@ def main() -> int:
 
     db.init_db(args.db)
     conn = db.connect(args.db)
-    app_store = play = 0
+    app_store = play = app_meta = 0
     entries = 0
     try:
         for path in args.inputs:
@@ -31,6 +31,12 @@ def main() -> int:
                     if not line:
                         continue
                     block = json.loads(line)
+                    if block.get("record_type") == "app_meta":
+                        if block.get("app_id"):
+                            with conn:
+                                db.upsert_canonical_app_metadata(conn, block)
+                            app_meta += 1
+                        continue
                     rows = block.get("rows") or []
                     if not rows:
                         continue

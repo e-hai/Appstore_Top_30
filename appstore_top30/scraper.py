@@ -215,6 +215,23 @@ def fetch_ratings(
                         "currency": item.get("currency"),
                         "rating": _parse_float(item.get("averageUserRating")),
                         "rating_count": item.get("userRatingCount"),
+                        "artist_id": str(item["artistId"]) if item.get("artistId") is not None else "",
+                        "artist_name": item.get("artistName") or "",
+                        "seller_name": item.get("sellerName") or "",
+                        "seller_url": item.get("sellerUrl") or "",
+                        "description": item.get("description") or "",
+                        "release_date": item.get("releaseDate") or "",
+                        "current_version_release_date": item.get("currentVersionReleaseDate") or "",
+                        "version": item.get("version") or "",
+                        "release_notes": item.get("releaseNotes") or "",
+                        "content_advisory_rating": (
+                            item.get("contentAdvisoryRating")
+                            or item.get("trackContentRating")
+                            or ""
+                        ),
+                        "primary_genre_name": item.get("primaryGenreName") or "",
+                        "genres": [str(g) for g in (item.get("genres") or []) if g],
+                        "genre_ids": [str(g) for g in (item.get("genreIds") or []) if g is not None],
                     }
             except FetchError as exc:
                 LOGGER.warning("rating lookup failed: %s", exc)
@@ -374,6 +391,32 @@ def fetch_day(
                         fetched_at,
                     )
                     stats["saved_snapshots"] += 1
+                for app_id, app_details in details.items():
+                    db.upsert_canonical_app_metadata(
+                        conn,
+                        {
+                            "app_id": str(app_id),
+                            "store": "app_store",
+                            "name": app_details.get("name") or "",
+                            "bundle_id": app_details.get("bundle_id") or "",
+                            "artist_id": app_details.get("artist_id") or "",
+                            "artist_name": app_details.get("artist_name") or "",
+                            "seller_name": app_details.get("seller_name") or "",
+                            "seller_url": app_details.get("seller_url") or "",
+                            "description": app_details.get("description") or "",
+                            "release_date": app_details.get("release_date") or "",
+                            "current_version_release_date": app_details.get("current_version_release_date") or "",
+                            "version": app_details.get("version") or "",
+                            "release_notes": app_details.get("release_notes") or "",
+                            "content_advisory_rating": app_details.get("content_advisory_rating") or "",
+                            "primary_genre_name": app_details.get("primary_genre_name") or "",
+                            "genres": app_details.get("genres") or [],
+                            "genre_ids": app_details.get("genre_ids") or [],
+                            "source_country": country.code,
+                            "snapshot_date": date,
+                            "updated_at": fetched_at,
+                        },
+                    )
         finally:
             conn.close()
 

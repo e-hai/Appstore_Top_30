@@ -118,6 +118,15 @@ def find_store_file(day_dir: Path, store: str) -> Path | None:
     return None
 
 
+def find_meta_file(day_dir: Path, store: str) -> Path | None:
+    """Return the first existing app metadata archive/file inside `day_dir`."""
+    for suffix in STORE_SUFFIXES:
+        candidate = day_dir / f"app_meta_{store}{suffix}"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def list_daily_dates(daily_dir: Path) -> list[str]:
     """Return sorted `YYYY-MM-DD` directory names containing at least one store file."""
     if not daily_dir.is_dir():

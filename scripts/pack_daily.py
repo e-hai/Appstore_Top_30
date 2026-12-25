@@ -17,7 +17,13 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import daily_io  # noqa: E402
+from appstore_top30 import db  # noqa: E402
+
+
+def _meta_to_block(rec: dict) -> dict:
+    return db.meta_record_to_block(rec)
 
 
 def _normalize_rows(rows: list[dict]) -> list[dict]:
@@ -61,6 +67,7 @@ def pack_shards(
     """
     # grouped[(date, store)][(region, country, chart_type, list_id)] = block
     grouped: dict[tuple[str, str], dict[tuple[str, str, str, str], dict]] = {}
+    meta_grouped: dict[tuple[str, str], dict[str, dict]] = {}
     total_valid = 0
 
     for path in inputs:
@@ -68,6 +75,20 @@ def pack_shards(
             print(f"[warn] skipping missing shard input: {path}", file=sys.stderr)
             continue
         for block in daily_io.iter_jsonl(path):
+            if block.get("record_type") == "app_meta":
+                app_id = str(block.get("app_id") or "")
+                if not app_id:
+                    continue
+                store = block.get("store") or "app_store"
+                if store not in ("app_store", "play"):
+                    raise ValueError(f"Unknown store {store!r} in {path}")
+                date = str(block.get("date") or block.get("snapshot_date") or "")
+                if not date:
+                    continue
+                meta_bucket = meta_grouped.setdefault((date, store), {})
+                meta_bucket[app_id] = db.merge_canonical_app_metadata(meta_bucket.get(app_id), block)
+                continue
+
             rows = block.get("rows") or []
             if not rows:
                 continue
@@ -91,26 +112,33 @@ def pack_shards(
         raise RuntimeError("No non-empty snapshot blocks found across shard inputs")
 
     summary: dict[str, dict[str, tuple[int, int, int]]] = {}
-    all_dates = sorted({date for date, _ in grouped})
+    all_dates = sorted({date for date, _ in grouped} | {date for date, _ in meta_grouped})
 
     for date in all_dates:
         summary[date] = {}
         for store in ("app_store", "play"):
             bucket = grouped.get((date, store))
-            if not bucket:
-                continue
-            ordered_keys = sorted(bucket.keys(), key=lambda k: (k[1], k[2], k[3], k[0]))
-            ordered_blocks = [bucket[k] for k in ordered_keys]
-            entries = sum(len(b["rows"]) for b in ordered_blocks)
+            if bucket:
+                ordered_keys = sorted(bucket.keys(), key=lambda k: (k[1], k[2], k[3], k[0]))
+                ordered_blocks = [bucket[k] for k in ordered_keys]
+                entries = sum(len(b["rows"]) for b in ordered_blocks)
 
-            target = out_dir / date / f"{store}.jsonl.zst"
-            written = daily_io.write_jsonl_atomic(target, ordered_blocks)
-            size_bytes = target.stat().st_size
-            summary[date][store] = (written, entries, size_bytes)
+                target = out_dir / date / f"{store}.jsonl.zst"
+                written = daily_io.write_jsonl_atomic(target, ordered_blocks)
+                size_bytes = target.stat().st_size
+                summary[date][store] = (written, entries, size_bytes)
 
-            if cache_dir is not None:
-                cache_target = cache_dir / date / f"{store}.jsonl.zst"
-                _atomic_copy(target, cache_target)
+                if cache_dir is not None:
+                    cache_target = cache_dir / date / f"{store}.jsonl.zst"
+                    _atomic_copy(target, cache_target)
+
+            meta_bucket = meta_grouped.get((date, store))
+            if meta_bucket:
+                meta_blocks = [_meta_to_block(meta_bucket[aid]) for aid in sorted(meta_bucket)]
+                meta_target = out_dir / date / f"app_meta_{store}.jsonl.zst"
+                daily_io.write_jsonl_atomic(meta_target, meta_blocks)
+                if cache_dir is not None:
+                    _atomic_copy(meta_target, cache_dir / date / f"app_meta_{store}.jsonl.zst")
 
         if cache_dir is not None:
             marker = cache_dir / date / ".synced"

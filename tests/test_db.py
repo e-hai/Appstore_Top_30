@@ -167,6 +167,132 @@ class DbTest(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_upsert_canonical_app_metadata_priority_and_self_heal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "test.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                with conn:
+                    # First write from jp (includes seller_url)
+                    db.upsert_canonical_app_metadata(
+                        conn,
+                        {
+                            "app_id": "1001",
+                            "store": "app_store",
+                            "name": "日本語名",
+                            "bundle_id": "com.example.one",
+                            "artist_id": "555",
+                            "artist_name": "Dev JP",
+                            "seller_name": "Dev Corp",
+                            "seller_url": "https://example.com",
+                            "description": "日本語の説明",
+                            "release_date": "2024-01-01T00:00:00Z",
+                            "current_version_release_date": "2026-12-20T00:00:00Z",
+                            "version": "1.0",
+                            "release_notes": "更新内容",
+                            "content_advisory_rating": "17+",
+                            "primary_genre_name": "ゲーム",
+                            "genres": ["ゲーム"],
+                            "genre_ids": ["6014"],
+                            "source_country": "jp",
+                            "snapshot_date": "2026-12-25",
+                            "updated_at": "2026-12-25T01:00:00Z",
+                        },
+                    )
+                    # Same day from us (missing seller_url) -> us wins localized fields, heals seller_url from jp
+                    db.upsert_canonical_app_metadata(
+                        conn,
+                        {
+                            "app_id": "1001",
+                            "store": "app_store",
+                            "name": "English Name",
+                            "bundle_id": "com.example.one",
+                            "artist_id": "555",
+                            "artist_name": "Dev US",
+                            "seller_name": "Dev Corp",
+                            "seller_url": "",
+                            "description": "English description",
+                            "release_date": "2024-01-01T00:00:00Z",
+                            "current_version_release_date": "2026-12-20T00:00:00Z",
+                            "version": "1.0",
+                            "release_notes": "Bug fixes",
+                            "content_advisory_rating": "17+",
+                            "primary_genre_name": "Games",
+                            "genres": ["Games", "Casino"],
+                            "genre_ids": ["6014", "7006"],
+                            "source_country": "us",
+                            "snapshot_date": "2026-12-25",
+                            "updated_at": "2026-12-25T02:00:00Z",
+                        },
+                    )
+                meta = db.get_app_metadata(conn, "1001")
+                self.assertEqual(meta["source_country"], "us")
+                self.assertEqual(meta["name"], "English Name")
+                self.assertEqual(meta["description"], "English description")
+                self.assertEqual(meta["seller_url"], "https://example.com")
+                self.assertEqual(meta["genres"], ["Games", "Casino"])
+                self.assertEqual(meta["genre_ids"], ["6014", "7006"])
+
+                # Newer date updates version & name even from non-us country
+                with conn:
+                    db.upsert_canonical_app_metadata(
+                        conn,
+                        {
+                            "app_id": "1001",
+                            "store": "app_store",
+                            "name": "New Version Name",
+                            "version": "2.0",
+                            "description": "Updated desc",
+                            "source_country": "jp",
+                            "snapshot_date": "2026-12-26",
+                            "updated_at": "2026-12-26T01:00:00Z",
+                        },
+                    )
+                meta2 = db.get_app_metadata(conn, "1001")
+                self.assertEqual(meta2["snapshot_date"], "2026-12-26")
+                self.assertEqual(meta2["version"], "2.0")
+                self.assertEqual(meta2["name"], "New Version Name")
+                self.assertEqual(meta2["seller_url"], "https://example.com")
+            finally:
+                conn.close()
+
+    def test_init_db_migrates_legacy_app_metadata_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "legacy.db"
+            conn = db.connect(db_path)
+            conn.execute(
+                """
+                CREATE TABLE app_metadata (
+                    app_id TEXT PRIMARY KEY,
+                    store TEXT NOT NULL,
+                    version TEXT,
+                    release_date TEXT,
+                    release_notes TEXT,
+                    seller_name TEXT,
+                    primary_genre TEXT,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "INSERT INTO app_metadata VALUES ('9', 'app_store', '1.0', '2025-01-01', 'notes', 'Seller', 'Games', 't0')"
+            )
+            conn.commit()
+            conn.close()
+
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                meta = db.get_app_metadata(conn, "9")
+                self.assertEqual(meta["version"], "1.0")
+                self.assertEqual(meta["seller_name"], "Seller")
+                self.assertEqual(meta["artist_id"], None)
+                self.assertEqual(meta["genres"], [])
+                self.assertEqual(meta["genre_ids"], [])
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

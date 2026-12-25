@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from appstore_top30 import scraper
 
@@ -43,6 +44,51 @@ class ScraperTest(unittest.TestCase):
         }
         selected = scraper.select_genres(genre_map)
         self.assertEqual([g["id"] for g in selected], ["36", "6000", "6014", "7001", "7002"])
+
+    def test_fetch_ratings_captures_extended_app_metadata(self):
+        fake_payload = {
+            "results": [
+                {
+                    "trackId": 6448311069,
+                    "bundleId": "com.openai.chat",
+                    "trackName": "ChatGPT",
+                    "artistId": 1684349733,
+                    "artistName": "OpenAI OpCo, LLC",
+                    "sellerName": "OpenAI OpCo, LLC",
+                    "sellerUrl": "https://openai.com",
+                    "description": "Full official description",
+                    "releaseDate": "2023-05-18T07:00:00Z",
+                    "currentVersionReleaseDate": "2026-12-20T18:00:00Z",
+                    "version": "1.2026.350",
+                    "releaseNotes": "Bug fixes and improvements.",
+                    "contentAdvisoryRating": "12+",
+                    "primaryGenreName": "Productivity",
+                    "genres": ["Productivity", "Reference"],
+                    "genreIds": ["6007", "6006"],
+                    "artworkUrl100": "https://img/icon.png",
+                    "price": 0.0,
+                    "currency": "USD",
+                    "averageUserRating": 4.82,
+                    "userRatingCount": 13000000,
+                }
+            ]
+        }
+        with patch.object(scraper, "_http_get_json", return_value=fake_payload):
+            details = scraper.fetch_ratings("us", {6448311069})
+        item = details[6448311069]
+        self.assertEqual(item["artist_id"], "1684349733")
+        self.assertEqual(item["artist_name"], "OpenAI OpCo, LLC")
+        self.assertEqual(item["seller_name"], "OpenAI OpCo, LLC")
+        self.assertEqual(item["seller_url"], "https://openai.com")
+        self.assertEqual(item["description"], "Full official description")
+        self.assertEqual(item["release_date"], "2023-05-18T07:00:00Z")
+        self.assertEqual(item["current_version_release_date"], "2026-12-20T18:00:00Z")
+        self.assertEqual(item["version"], "1.2026.350")
+        self.assertEqual(item["release_notes"], "Bug fixes and improvements.")
+        self.assertEqual(item["content_advisory_rating"], "12+")
+        self.assertEqual(item["primary_genre_name"], "Productivity")
+        self.assertEqual(item["genres"], ["Productivity", "Reference"])
+        self.assertEqual(item["genre_ids"], ["6007", "6006"])
 
 
 if __name__ == "__main__":

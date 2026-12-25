@@ -9,7 +9,11 @@
 import argparse
 import json
 import sqlite3
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from appstore_top30 import db  # noqa: E402
 
 APP_STORE_SQL = """
 SELECT s.id, s.date, s.region, s.country, s.chart_type, s.genre_id, s.genre_name, s.fetched_at,
@@ -77,6 +81,29 @@ def _collect(conn: sqlite3.Connection, sql: str, date: str, store: str) -> list[
     return blocks
 
 
+def _collect_app_meta(conn: sqlite3.Connection, date: str) -> list[dict]:
+    cols = db.APP_METADATA_COLUMNS
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT {", ".join(cols)}
+            FROM app_metadata
+            WHERE snapshot_date = ?
+            ORDER BY store, app_id
+            """,
+            (date,),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return []
+
+    blocks: list[dict] = []
+    for row in rows:
+        raw = dict(zip(cols, row))
+        rec = db.normalize_app_meta_record(raw)
+        blocks.append(db.meta_record_to_block(rec))
+    return blocks
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Dump one day of a shard DB to JSONL")
     parser.add_argument("--db", type=Path, required=True)
@@ -88,6 +115,7 @@ def main() -> int:
     try:
         blocks = _collect(conn, APP_STORE_SQL, args.date, "app_store")
         blocks += _collect(conn, PLAY_SQL, args.date, "play")
+        meta_blocks = _collect_app_meta(conn, args.date)
     finally:
         conn.close()
 
@@ -95,9 +123,14 @@ def main() -> int:
     with args.out.open("w", encoding="utf-8") as handle:
         for block in blocks:
             handle.write(json.dumps(block, ensure_ascii=False) + "\n")
+        for block in meta_blocks:
+            handle.write(json.dumps(block, ensure_ascii=False) + "\n")
 
     entries = sum(len(b["rows"]) for b in blocks)
-    print(f"{args.out}: {len(blocks)} snapshots, {entries} entries")
+    if meta_blocks:
+        print(f"{args.out}: {len(blocks)} snapshots, {entries} entries, {len(meta_blocks)} app_meta")
+    else:
+        print(f"{args.out}: {len(blocks)} snapshots, {entries} entries")
     return 0
 
 

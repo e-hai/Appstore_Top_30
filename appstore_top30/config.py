@@ -374,6 +374,21 @@ def country_batches(batches: int = 3, skip_dead: bool = False) -> list[set[str]]
     return buckets
 
 
+META_COUNTRY_PRIORITY = ("us", "gb", "ca", "au", "nz", "sg")
+
+
+def meta_country_rank(country: str | None) -> tuple[int, str]:
+    """Return sort priority for picking one canonical metadata record per app."""
+    code = (country or "").lower()
+    if code in META_COUNTRY_PRIORITY:
+        return (META_COUNTRY_PRIORITY.index(code), code)
+    if code in CORE_COUNTRY_CODES:
+        return (10, code)
+    if code:
+        return (20, code)
+    return (99, "")
+
+
 def country_name(code: str) -> str:
     """Return the configured display name for a storefront code."""
     for spec in REGIONS.values():

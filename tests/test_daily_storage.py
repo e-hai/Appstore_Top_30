@@ -286,6 +286,248 @@ class DailyStorageTests(unittest.TestCase):
             )
             self.assertIn("1 days, 7 entries", proc.stdout)
 
+    def test_app_metadata_end_to_end_pipeline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            shard0_db = tmp_path / "shard0.db"
+            shard1_db = tmp_path / "shard1.db"
+            shard0_jsonl = tmp_path / "shard0.jsonl"
+            shard1_jsonl = tmp_path / "shard1.jsonl"
+            packed = tmp_path / "packed"
+            daily_dir = tmp_path / "daily"
+            hot_db = tmp_path / "hot.db"
+            out_site = tmp_path / "site"
+
+            for sdb in (shard0_db, shard1_db):
+                db.init_db(sdb)
+
+            # Shard 0 has jp ranking + jp metadata (with seller_url)
+            c0 = db.connect(shard0_db)
+            with c0:
+                db.replace_snapshot(c0, "2026-12-25", "east_asia", "jp", "free", "36", "总榜", _make_ios_rows(100, 1), "2026-12-25T01:00:00Z")
+                db.upsert_canonical_app_metadata(
+                    c0,
+                    {
+                        "app_id": "100",
+                        "store": "app_store",
+                        "name": "日本語",
+                        "bundle_id": "com.test.100",
+                        "artist_id": "777",
+                        "artist_name": "Test Dev",
+                        "seller_name": "Test Corp",
+                        "seller_url": "https://testcorp.example",
+                        "description": "日本語の説明",
+                        "release_date": "2025-01-01T00:00:00Z",
+                        "current_version_release_date": "2026-12-20T00:00:00Z",
+                        "version": "1.2",
+                        "release_notes": "日本語リリースノート",
+                        "content_advisory_rating": "17+",
+                        "primary_genre_name": "ゲーム",
+                        "genres": ["ゲーム"],
+                        "genre_ids": ["6014"],
+                        "source_country": "jp",
+                        "snapshot_date": "2026-12-25",
+                        "updated_at": "2026-12-25T01:00:00Z",
+                    },
+                )
+            c0.close()
+
+            # Shard 1 has us ranking + us metadata (no seller_url -> should heal from jp)
+            c1 = db.connect(shard1_db)
+            with c1:
+                db.replace_snapshot(c1, "2026-12-25", "north_america", "us", "free", "36", "总榜", _make_ios_rows(100, 1), "2026-12-25T02:00:00Z")
+                db.upsert_canonical_app_metadata(
+                    c1,
+                    {
+                        "app_id": "100",
+                        "store": "app_store",
+                        "name": "English App",
+                        "bundle_id": "com.test.100",
+                        "artist_id": "777",
+                        "artist_name": "Test Dev",
+                        "seller_name": "Test Corp",
+                        "seller_url": "",
+                        "description": "Full English description",
+                        "release_date": "2025-01-01T00:00:00Z",
+                        "current_version_release_date": "2026-12-20T00:00:00Z",
+                        "version": "1.2",
+                        "release_notes": "English release notes",
+                        "content_advisory_rating": "17+",
+                        "primary_genre_name": "Games",
+                        "genres": ["Games", "Casino"],
+                        "genre_ids": ["6014", "7006"],
+                        "source_country": "us",
+                        "snapshot_date": "2026-12-25",
+                        "updated_at": "2026-12-25T02:00:00Z",
+                    },
+                )
+            c1.close()
+
+            subprocess.run(
+                [sys.executable, str(ROOT / "scripts/dump_batch.py"), "--db", str(shard0_db), "--date", "2026-12-25", "--out", str(shard0_jsonl)],
+                check=True, capture_output=True,
+            )
+            subprocess.run(
+                [sys.executable, str(ROOT / "scripts/dump_batch.py"), "--db", str(shard1_db), "--date", "2026-12-25", "--out", str(shard1_jsonl)],
+                check=True, capture_output=True,
+            )
+
+            pack_daily.pack_shards([shard0_jsonl, shard1_jsonl], packed, cache_dir=daily_dir)
+            meta_archive = packed / "2026-12-25" / "app_meta_app_store.jsonl.zst"
+            self.assertTrue(meta_archive.is_file())
+            meta_blocks = list(daily_io.iter_jsonl(meta_archive))
+            self.assertEqual(len(meta_blocks), 1)
+            self.assertEqual(meta_blocks[0]["source_country"], "us")
+            self.assertEqual(meta_blocks[0]["description"], "Full English description")
+            self.assertEqual(meta_blocks[0]["seller_url"], "https://testcorp.example")
+
+            hydrate_window_db.hydrate_window(daily_dir, hot_db, days=30)
+            hconn = db.connect(hot_db)
+            try:
+                hydrated = db.get_app_metadata(hconn, "100")
+                self.assertEqual(hydrated["artist_id"], "777")
+                self.assertEqual(hydrated["description"], "Full English description")
+                self.assertEqual(hydrated["release_notes"], "English release notes")
+                self.assertEqual(hydrated["seller_url"], "https://testcorp.example")
+                self.assertEqual(hydrated["genres"], ["Games", "Casino"])
+                self.assertEqual(hydrated["genre_ids"], ["6014", "7006"])
+            finally:
+                hconn.close()
+
+            export_static.export_static_site(hot_db, out_site, dates_limit=1, keep_days=7)
+            api_meta_path = out_site / "api" / "app_meta" / "app_store.json"
+            self.assertTrue(api_meta_path.is_file())
+            raw_meta = api_meta_path.read_text(encoding="utf-8")
+            self.assertNotIn(", ", raw_meta)
+            api_meta = json.loads(raw_meta)
+            self.assertEqual(api_meta["date"], "2026-12-25")
+            self.assertEqual(api_meta["count"], 1)
+            entry = api_meta["apps"]["100"]
+            self.assertEqual(entry["artist_id"], "777")
+            self.assertEqual(entry["seller_url"], "https://testcorp.example")
+            self.assertEqual(entry["content_advisory_rating"], "17+")
+            self.assertEqual(entry["genres"], ["Games", "Casino"])
+            self.assertEqual(entry["genre_ids"], ["6014", "7006"])
+            self.assertNotIn("description", entry)
+            self.assertNotIn("release_notes", entry)
+
+    def test_play_app_metadata_enrich_hydrate_and_export_roundtrip(self):
+        from unittest.mock import patch
+        import enrich_play_meta
+        from appstore_top30 import play_scraper
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src_db = tmp_path / "src.db"
+            packed = tmp_path / "packed"
+            daily_dir = tmp_path / "daily"
+            hot_db = tmp_path / "hot.db"
+            out_site = tmp_path / "site"
+
+            db.init_db(src_db)
+            conn = db.connect(src_db)
+            with conn:
+                db.replace_play_snapshot(
+                    conn,
+                    "2026-12-25",
+                    "north_america",
+                    "us",
+                    "free",
+                    "all",
+                    "总榜",
+                    _make_play_rows("radar", 1),
+                    "2026-12-25T02:00:00Z",
+                )
+            conn.close()
+
+            # Write ranking partition into daily_dir so hydrate picks up the date
+            daily_io.write_jsonl_atomic(
+                daily_dir / "2026-12-25" / "play.jsonl.zst",
+                [{
+                    "store": "play",
+                    "date": "2026-12-25",
+                    "region": "north_america",
+                    "country": "us",
+                    "chart_type": "free",
+                    "category_id": "all",
+                    "category_name": "总榜",
+                    "fetched_at": "2026-12-25T02:00:00Z",
+                    "rows": _make_play_rows("radar", 1),
+                }],
+            )
+
+            fake_detail = {
+                "name": "Play Radar App",
+                "developer": "Radar Dev",
+                "developer_id": "99887766",
+                "seller_url": "https://radardev.example",
+                "short_description": "Play short desc under 80 chars",
+                "description": "Long private Play description text",
+                "developer_email": "support@radardev.example",
+                "privacy_policy_url": "https://privacy.shared.example/policy",
+                "rating_count": 4321,
+                "histogram": [500, 10, 20, 40, 3751],
+                "installs": "10,000+",
+                "real_installs": 14567,
+                "iap_range": "$0.99 - $99.99",
+                "ad_supported": True,
+                "release_date": "Dec 1, 2026",
+                "updated_at": "Dec 24, 2026",
+                "version": "1.0.5",
+                "release_notes": "Private release notes",
+                "content_rating": "Mature 17+",
+                "genres": ["Casual"],
+            }
+            with patch.object(play_scraper, "fetch_app_detail", return_value=fake_detail):
+                stats = enrich_play_meta.enrich_and_write(
+                    db_path=src_db,
+                    packed_dir=packed,
+                    date="2026-12-25",
+                    cache_dir=daily_dir,
+                    budget=10,
+                    workers=1,
+                )
+            self.assertEqual(stats["count"], 1)
+            self.assertTrue((packed / "2026-12-25" / "app_meta_play.jsonl.zst").is_file())
+            self.assertTrue((daily_dir / "2026-12-25" / "app_meta_play.jsonl.zst").is_file())
+
+            hydrate_window_db.hydrate_window(daily_dir, hot_db, days=30)
+            hconn = db.connect(hot_db)
+            try:
+                hydrated = db.get_app_metadata(hconn, "com.play.radar.0")
+                self.assertEqual(hydrated["artist_id"], "99887766")
+                self.assertEqual(hydrated["short_description"], "Play short desc under 80 chars")
+                self.assertEqual(hydrated["description"], "Long private Play description text")
+                self.assertEqual(hydrated["support_email"], "support@radardev.example")
+                self.assertEqual(hydrated["privacy_policy_url"], "https://privacy.shared.example/policy")
+                self.assertEqual(hydrated["rating_count"], 4321)
+                self.assertEqual(hydrated["histogram"], [500, 10, 20, 40, 3751])
+                self.assertEqual(hydrated["installs"], "10,000+")
+                self.assertEqual(hydrated["real_installs"], 14567)
+                self.assertEqual(hydrated["iap_range"], "$0.99 - $99.99")
+                self.assertIs(hydrated["ad_supported"], True)
+            finally:
+                hconn.close()
+
+            export_static.export_static_site(hot_db, out_site, dates_limit=1, keep_days=7)
+            play_meta_path = out_site / "api" / "app_meta" / "play.json"
+            self.assertTrue(play_meta_path.is_file())
+            payload = json.loads(play_meta_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["count"], 1)
+            entry = payload["apps"]["com.play.radar.0"]
+            self.assertEqual(entry["artist_id"], "99887766")
+            self.assertEqual(entry["short_description"], "Play short desc under 80 chars")
+            self.assertEqual(entry["support_email"], "support@radardev.example")
+            self.assertEqual(entry["privacy_policy_url"], "https://privacy.shared.example/policy")
+            self.assertEqual(entry["rating_count"], 4321)
+            self.assertEqual(entry["histogram"], [500, 10, 20, 40, 3751])
+            self.assertEqual(entry["installs"], "10,000+")
+            self.assertEqual(entry["real_installs"], 14567)
+            self.assertEqual(entry["iap_range"], "$0.99 - $99.99")
+            self.assertIs(entry["ad_supported"], True)
+            self.assertNotIn("description", entry)
+            self.assertNotIn("release_notes", entry)
+
 
 if __name__ == "__main__":
     unittest.main()

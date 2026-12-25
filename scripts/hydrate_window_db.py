@@ -16,7 +16,9 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import daily_io  # noqa: E402
+from appstore_top30 import db  # noqa: E402
 
 BATCH_SIZE = 50_000
 
@@ -95,11 +97,32 @@ CREATE TABLE play_rankings (
 CREATE TABLE app_metadata (
     app_id TEXT PRIMARY KEY,
     store TEXT NOT NULL,
-    version TEXT,
-    release_date TEXT,
-    release_notes TEXT,
+    name TEXT,
+    bundle_id TEXT,
+    artist_id TEXT,
+    artist_name TEXT,
     seller_name TEXT,
+    seller_url TEXT,
+    short_description TEXT,
+    description TEXT,
+    support_email TEXT,
+    privacy_policy_url TEXT,
+    rating_count INTEGER,
+    histogram TEXT,
+    installs TEXT,
+    real_installs INTEGER,
+    iap_range TEXT,
+    ad_supported INTEGER,
+    release_date TEXT,
+    current_version_release_date TEXT,
+    version TEXT,
+    release_notes TEXT,
+    content_advisory_rating TEXT,
     primary_genre TEXT,
+    genres TEXT,
+    genre_ids TEXT,
+    source_country TEXT,
+    snapshot_date TEXT,
     updated_at TEXT NOT NULL
 );
 """
@@ -208,6 +231,7 @@ def hydrate_window(
 
     ios_apps: dict[int, list] = {}
     play_apps: dict[str, list] = {}
+    app_meta_map: dict[str, dict] = {}
     ios_snaps = ios_rows = play_snaps = play_rows = 0
     ios_snap_id = 0
     play_snap_id = 0
@@ -354,6 +378,21 @@ def hydrate_window(
         _flush_batch(conn, play_snap_sql, play_snap_buf)
         _flush_batch(conn, play_rank_sql, play_rank_buf)
 
+        for d in selected:
+            day_dir = daily_dir / d
+            for store in ("app_store", "play"):
+                meta_file = daily_io.find_meta_file(day_dir, store)
+                if meta_file is None:
+                    continue
+                for block in daily_io.iter_jsonl(meta_file):
+                    aid = str(block.get("app_id") or "")
+                    if not aid:
+                        continue
+                    record = dict(block)
+                    record.setdefault("store", store)
+                    record.setdefault("snapshot_date", d)
+                    app_meta_map[aid] = db.merge_canonical_app_metadata(app_meta_map.get(aid), record)
+
         conn.executemany(
             "INSERT INTO apps (app_id, bundle_id, name, developer, icon_url, first_seen) VALUES (?, ?, ?, ?, ?, ?)",
             ((aid, rec[0], rec[1], rec[2], rec[3], rec[4]) for aid, rec in ios_apps.items()),
@@ -362,6 +401,13 @@ def hydrate_window(
             "INSERT INTO play_apps (package_name, name, developer, icon_url, first_seen) VALUES (?, ?, ?, ?, ?)",
             ((pkg, rec[0], rec[1], rec[2], rec[3]) for pkg, rec in play_apps.items()),
         )
+        if app_meta_map:
+            cols = db.APP_METADATA_COLUMNS
+            placeholders = ", ".join("?" for _ in cols)
+            conn.executemany(
+                f"INSERT INTO app_metadata ({', '.join(cols)}) VALUES ({placeholders})",
+                (db._meta_sql_params(app_meta_map[k]) for k in sorted(app_meta_map)),
+            )
 
         conn.executescript(EXPORT_INDEXES_SQL)
         if with_app_indexes:
@@ -387,6 +433,7 @@ def hydrate_window(
         "ios_entries": ios_rows,
         "play_snapshots": play_snaps,
         "play_entries": play_rows,
+        "app_meta": len(app_meta_map),
         "size_mb": out_db.stat().st_size / 1024 / 1024,
         "elapsed": elapsed,
     }

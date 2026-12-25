@@ -597,6 +597,49 @@ def _extract_play_genres(raw_genres) -> list[str]:
     return out
 
 
+def _extract_developer_id(meta) -> str:
+    """Extract Play developer homepage ID from ds:5 meta[68]."""
+    dev_url = _path_get(meta, [68, 1, 4, 2])
+    if not isinstance(dev_url, str) or not dev_url:
+        return ""
+    parsed_url = urllib.parse.urlparse(dev_url)
+    ids = urllib.parse.parse_qs(parsed_url.query).get("id")
+    if ids and ids[0]:
+        return str(ids[0])
+    return ""
+
+
+def _extract_privacy_policy(meta) -> str:
+    """Extract Play privacy policy URL from ds:5 meta[99]."""
+    url = _path_get(meta, [99, 0, 5, 2])
+    if isinstance(url, str) and url.startswith(("http://", "https://")):
+        return url
+    return ""
+
+
+def _extract_histogram(meta) -> list[int]:
+    """Extract 1★..5★ rating counts from ds:5 meta[51][1]."""
+    raw = _path_get(meta, [51, 1])
+    if not isinstance(raw, list) or len(raw) < 6:
+        return []
+    counts: list[int] = []
+    has_any = False
+    for star in range(1, 6):
+        entry = raw[star]
+        if isinstance(entry, list) and len(entry) >= 2 and entry[1] is not None:
+            try:
+                counts.append(int(entry[1]))
+                has_any = True
+            except (TypeError, ValueError):
+                counts.append(0)
+        elif isinstance(entry, (int, float)) and not isinstance(entry, bool):
+            counts.append(int(entry))
+            has_any = True
+        else:
+            counts.append(0)
+    return counts if has_any else []
+
+
 def parse_app_detail(parsed: dict, package_name: str, country: str = "us") -> dict:
     """Parse Google Play Store app details from AF_initDataCallback blocks."""
     cc = (country or "us").lower()
@@ -624,6 +667,8 @@ def parse_app_detail(parsed: dict, package_name: str, country: str = "us") -> di
 
     rating_val = _path_get(meta, [51, 0, 1])
     rating_count_val = _path_get(meta, [51, 2, 1])
+    short_desc = _clean_play_html(_path_get(meta, [73, 0, 1]))
+    raw_ad = _path_get(meta, [48, 0])
 
     return {
         "store": "play",
@@ -631,8 +676,10 @@ def parse_app_detail(parsed: dict, package_name: str, country: str = "us") -> di
         "bundle_id": package_name,
         "name": _path_get(meta, [0, 0]) or package_name,
         "developer": _path_get(meta, [37, 0]) or _path_get(meta, [68, 0]),
+        "developer_id": _extract_developer_id(meta),
         "icon_url": _path_get(meta, [95, 0, 3, 2]),
-        "summary": _clean_play_html(_path_get(meta, [73, 0, 1])),
+        "summary": short_desc,
+        "short_description": short_desc,
         "description": _clean_play_html(_path_get(meta, [72, 0, 1])),
         "release_notes": _clean_play_html(_path_get(meta, [144, 1, 1])),
         "screenshots": screenshots,
@@ -644,13 +691,15 @@ def parse_app_detail(parsed: dict, package_name: str, country: str = "us") -> di
         "real_installs": _path_get(meta, [13, 2]),
         "content_rating": _path_get(meta, [9, 0]),
         "iap_range": _path_get(meta, [19, 0]),
-        "ad_supported": bool(_path_get(meta, [48, 0])),
+        "ad_supported": bool(raw_ad),
         "genres": _extract_play_genres(_path_get(meta, [79])),
         "min_os": min_os,
         "rating": round(float(rating_val), 2) if rating_val is not None else None,
         "rating_count": int(rating_count_val) if rating_count_val is not None else None,
+        "histogram": _extract_histogram(meta),
         "seller_url": _path_get(meta, [69, 0, 5, 2]),
         "developer_email": _path_get(meta, [69, 1, 0]),
+        "privacy_policy_url": _extract_privacy_policy(meta),
         "store_url": store_url,
     }
 
@@ -671,3 +720,187 @@ def fetch_app_detail(package_name: str, country: str = "us") -> dict:
     )
     parsed = parse_page(html_text)
     return parse_app_detail(parsed, package_name, country=cc)
+
+
+def fetch_app_detail_with_fallback(
+    package_name: str,
+    fallback_country: str = "us",
+) -> tuple[dict, str]:
+    """Fetch Play details in en/us first, falling back to the package's ranking country."""
+    try:
+        return fetch_app_detail(package_name, country="us"), "us"
+    except FetchError:
+        fb = (fallback_country or "").lower()
+        if fb and fb != "us":
+            return fetch_app_detail(package_name, country=fb), fb
+        raise
+
+
+def enrich_play_metadata(
+    conn,
+    date: str,
+    budget: int = 1200,
+    stale_days: int = 7,
+    workers: int = config.PLAY_WORKERS,
+    max_seconds: float = 540.0,
+) -> list[dict]:
+    """Incrementally fetch Google Play detail metadata for ranked packages on `date`."""
+    from datetime import date as date_type
+    from datetime import timedelta, timezone
+
+    if budget <= 0:
+        return []
+
+    rows = conn.execute(
+        """
+        SELECT r.package_name, s.country, s.category_id, r.rank_no
+        FROM play_rankings r
+        JOIN play_snapshots s ON s.id = r.snapshot_id
+        WHERE s.date = ?
+        """,
+        (date,),
+    ).fetchall()
+    if not rows:
+        return []
+
+    candidates_map: dict[str, dict] = {}
+    for row in rows:
+        pkg = str(row[0] or "")
+        if not pkg:
+            continue
+        country = str(row[1] or "").lower()
+        cat_id = str(row[2] or "")
+        rank_no = int(row[3]) if row[3] is not None else 999
+        is_core = country in config.CORE_COUNTRY_CODES
+        if is_core and cat_id in ("all", "GAME"):
+            tier = 0
+        elif is_core:
+            tier = 1
+        else:
+            tier = 2
+
+        entry = candidates_map.get(pkg)
+        if entry is None:
+            candidates_map[pkg] = {
+                "tier": tier,
+                "best_rank": rank_no,
+                "fallback_country": country or "us",
+                "fallback_rank": config.meta_country_rank(country),
+            }
+        else:
+            if tier < entry["tier"]:
+                entry["tier"] = tier
+            if rank_no < entry["best_rank"]:
+                entry["best_rank"] = rank_no
+            c_rank = config.meta_country_rank(country)
+            if c_rank < entry["fallback_rank"]:
+                entry["fallback_rank"] = c_rank
+                entry["fallback_country"] = country or "us"
+
+    existing_map: dict[str, tuple[str, str, str]] = {}
+    for row in conn.execute(
+        "SELECT app_id, snapshot_date, description, installs FROM app_metadata WHERE store = 'play'"
+    ).fetchall():
+        existing_map[str(row[0])] = (
+            str(row[1] or ""),
+            str(row[2] or ""),
+            str(row[3] or ""),
+        )
+
+    cutoff = (date_type.fromisoformat(date) - timedelta(days=stale_days)).isoformat()
+    to_fetch: list[tuple[tuple[int, int, int, str], str, str]] = []
+    for pkg, info in candidates_map.items():
+        ex = existing_map.get(pkg)
+        if ex is None:
+            is_new = True
+        else:
+            ex_date, ex_desc, ex_installs = ex
+            if not ex_desc and not ex_installs:
+                is_new = True
+            elif ex_date and ex_date >= cutoff:
+                continue
+            else:
+                is_new = False
+        sort_key = (0 if is_new else 1, info["tier"], info["best_rank"], pkg)
+        to_fetch.append((sort_key, pkg, info["fallback_country"]))
+
+    to_fetch.sort(key=lambda item: item[0])
+    selected = to_fetch[:budget]
+    if not selected:
+        return []
+
+    worker_count = max(1, workers)
+    batch_size = worker_count * 4
+    deadline = time.monotonic() + max_seconds
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    enriched: list[dict] = []
+
+    def _fetch_one_detail(pkg: str, fallback_country: str) -> tuple[str, dict | None, str, Exception | None]:
+        try:
+            detail, actual_country = fetch_app_detail_with_fallback(pkg, fallback_country=fallback_country)
+            return pkg, detail, actual_country, None
+        except Exception as exc:  # noqa: BLE001 - single package failure must not abort batch
+            return pkg, None, fallback_country, exc
+
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        for start in range(0, len(selected), batch_size):
+            if time.monotonic() >= deadline:
+                LOGGER.info(
+                    "Play metadata enrichment hit soft deadline (%.0fs); enriched %d/%d",
+                    max_seconds,
+                    len(enriched),
+                    len(selected),
+                )
+                break
+            chunk = selected[start : start + batch_size]
+            futures = [
+                executor.submit(_fetch_one_detail, pkg, fb_country)
+                for _key, pkg, fb_country in chunk
+            ]
+            batch_records: list[dict] = []
+            for future in as_completed(futures):
+                pkg, detail, actual_country, err = future.result()
+                if err is not None or detail is None:
+                    LOGGER.warning("play detail fetch failed for %s: %s", pkg, err)
+                    continue
+                genres = detail.get("genres") or []
+                rec = {
+                    "app_id": pkg,
+                    "store": "play",
+                    "name": detail.get("name") or pkg,
+                    "bundle_id": pkg,
+                    "artist_id": detail.get("developer_id") or "",
+                    "artist_name": detail.get("developer") or "",
+                    "seller_name": "",
+                    "seller_url": detail.get("seller_url") or "",
+                    "short_description": detail.get("short_description") or "",
+                    "description": detail.get("description") or "",
+                    "support_email": detail.get("developer_email") or "",
+                    "privacy_policy_url": detail.get("privacy_policy_url") or "",
+                    "rating_count": detail.get("rating_count"),
+                    "histogram": detail.get("histogram") or [],
+                    "installs": detail.get("installs") or "",
+                    "real_installs": detail.get("real_installs"),
+                    "iap_range": detail.get("iap_range") or "",
+                    "ad_supported": detail.get("ad_supported"),
+                    "release_date": detail.get("release_date") or "",
+                    "current_version_release_date": detail.get("updated_at") or "",
+                    "version": detail.get("version") or "",
+                    "release_notes": detail.get("release_notes") or "",
+                    "content_advisory_rating": detail.get("content_rating") or "",
+                    "primary_genre_name": genres[0] if genres else "",
+                    "genres": genres,
+                    "genre_ids": [],
+                    "source_country": actual_country,
+                    "snapshot_date": date,
+                    "updated_at": now_iso,
+                }
+                batch_records.append(db.normalize_app_meta_record(rec))
+
+            if batch_records:
+                with conn:
+                    for rec in batch_records:
+                        db.upsert_canonical_app_metadata(conn, rec)
+                enriched.extend(batch_records)
+
+    return enriched

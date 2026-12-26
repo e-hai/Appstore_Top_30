@@ -118,13 +118,13 @@
         },
         "play": {
           "countries": 145,
-          "snapshots": 5910,
-          "entries": 150317
+          "snapshots": 5932,
+          "entries": 150406
         }
       },
       "countries": 145,
-      "snapshots": 11144,
-      "entries": 302884
+      "snapshots": 11166,
+      "entries": 302973
     }
   ]
 }

@@ -1,24 +1,6 @@
 {
   "dates": [
     {
-      "date": "2026-12-19",
-      "stores": {
-        "app_store": {
-          "countries": 139,
-          "snapshots": 5234,
-          "entries": 152584
-        },
-        "play": {
-          "countries": 145,
-          "snapshots": 5887,
-          "entries": 149045
-        }
-      },
-      "countries": 145,
-      "snapshots": 11121,
-      "entries": 301629
-    },
-    {
       "date": "2026-12-20",
       "stores": {
         "app_store": {
@@ -125,6 +107,24 @@
       "countries": 145,
       "snapshots": 11136,
       "entries": 302808
+    },
+    {
+      "date": "2026-12-26",
+      "stores": {
+        "app_store": {
+          "countries": 139,
+          "snapshots": 5234,
+          "entries": 152567
+        },
+        "play": {
+          "countries": 145,
+          "snapshots": 5910,
+          "entries": 150317
+        }
+      },
+      "countries": 145,
+      "snapshots": 11144,
+      "entries": 302884
     }
   ]
 }

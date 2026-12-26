@@ -364,6 +364,30 @@
           }
         }
       }
+    },
+    "/api/review_summary/{store}.json": {
+      "get": {
+        "summary": "获取最新评论星级分布与差评占比摘要（不含评论正文与作者信息）",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "app_store",
+                "play"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回按 app_id -> country 索引的 sample_count、avg_rating、star_counts（1★–5★）、negative_ratio（1–2★占比）、one_star_ratio、positive_ratio（4–5★占比）与 latest_review_at；完整增量评论正文仅保存在私有 Google Drive 按日分区 reviews_{store}.jsonl.zst 中"
+          }
+        }
+      }
     }
   }
 }

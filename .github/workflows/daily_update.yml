@@ -18,6 +18,7 @@ on:
       - 'scripts/pack_daily.py'
       - 'scripts/hydrate_window_db.py'
       - 'scripts/enrich_play_meta.py'
+      - 'scripts/collect_reviews.py'
       - 'scripts/sync_daily.sh'
       - 'scripts/backup_daily.sh'
       - 'scripts/daily_io.py'
@@ -199,6 +200,19 @@ jobs:
             --stale-days 7 \
             --max-seconds 540 \
             || echo "[warn] Play 元数据增量补全未完全结束，继续发布"
+
+      - name: Collect targeted user reviews (incremental)
+        run: |
+          timeout 600 python3 scripts/collect_reviews.py \
+            --db "${{ runner.temp }}/hot_30d.db" \
+            --dates-file packed_daily/dates.txt \
+            --packed-dir packed_daily \
+            --cache-dir "$HOME/.cache/appstore-top30/daily" \
+            --budget 300 \
+            --stale-days 7 \
+            --limit 50 \
+            --max-seconds 240 \
+            || echo "[warn] 评论增量采集未完全结束，继续发布"
 
       - name: Export static GitHub Pages
         env:

@@ -125,6 +125,24 @@ CREATE TABLE app_metadata (
     snapshot_date TEXT,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE review_summaries (
+    store TEXT NOT NULL,
+    app_id TEXT NOT NULL,
+    country TEXT NOT NULL,
+    fetched_date TEXT NOT NULL,
+    sample_count INTEGER NOT NULL,
+    avg_rating REAL,
+    star_counts TEXT,
+    negative_count INTEGER NOT NULL,
+    negative_ratio REAL,
+    one_star_ratio REAL,
+    positive_ratio REAL,
+    latest_review_at TEXT,
+    seen_review_ids TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (store, app_id, country)
+);
 """
 
 EXPORT_INDEXES_SQL = """
@@ -232,6 +250,7 @@ def hydrate_window(
     ios_apps: dict[int, list] = {}
     play_apps: dict[str, list] = {}
     app_meta_map: dict[str, dict] = {}
+    review_summary_map: dict[tuple[str, str, str], dict] = {}
     ios_snaps = ios_rows = play_snaps = play_rows = 0
     ios_snap_id = 0
     play_snap_id = 0
@@ -393,6 +412,34 @@ def hydrate_window(
                     record.setdefault("snapshot_date", d)
                     app_meta_map[aid] = db.merge_canonical_app_metadata(app_meta_map.get(aid), record)
 
+        for d in selected:
+            day_dir = daily_dir / d
+            for store in ("app_store", "play"):
+                rev_file = daily_io.find_reviews_file(day_dir, store)
+                if rev_file is None:
+                    continue
+                for block in daily_io.iter_jsonl(rev_file):
+                    if block.get("record_type") != "review_summary":
+                        continue
+                    aid = str(block.get("app_id") or "")
+                    cc = str(block.get("country") or "").lower()
+                    if not aid or not cc:
+                        continue
+                    key = (store, aid, cc)
+                    fetched_date = str(block.get("fetched_date") or d)
+                    updated_at = str(block.get("updated_at") or "")
+                    prev = review_summary_map.get(key)
+                    if prev is None or (fetched_date, updated_at) >= (
+                        str(prev.get("fetched_date") or ""),
+                        str(prev.get("updated_at") or ""),
+                    ):
+                        item = dict(block)
+                        item["store"] = store
+                        item["app_id"] = aid
+                        item["country"] = cc
+                        item["fetched_date"] = fetched_date
+                        review_summary_map[key] = item
+
         conn.executemany(
             "INSERT INTO apps (app_id, bundle_id, name, developer, icon_url, first_seen) VALUES (?, ?, ?, ?, ?, ?)",
             ((aid, rec[0], rec[1], rec[2], rec[3], rec[4]) for aid, rec in ios_apps.items()),
@@ -407,6 +454,36 @@ def hydrate_window(
             conn.executemany(
                 f"INSERT INTO app_metadata ({', '.join(cols)}) VALUES ({placeholders})",
                 (db._meta_sql_params(app_meta_map[k]) for k in sorted(app_meta_map)),
+            )
+        if review_summary_map:
+            conn.executemany(
+                """
+                INSERT INTO review_summaries (
+                    store, app_id, country, fetched_date, sample_count, avg_rating,
+                    star_counts, negative_count, negative_ratio, one_star_ratio,
+                    positive_ratio, latest_review_at, seen_review_ids, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    (
+                        rec["store"],
+                        rec["app_id"],
+                        rec["country"],
+                        rec["fetched_date"],
+                        int(rec.get("sample_count") or 0),
+                        rec.get("avg_rating"),
+                        db._encode_meta_int_list(rec.get("star_counts")),
+                        int(rec.get("negative_count") or 0),
+                        rec.get("negative_ratio"),
+                        rec.get("one_star_ratio"),
+                        rec.get("positive_ratio"),
+                        str(rec.get("latest_review_at") or ""),
+                        db._encode_meta_list(rec.get("seen_review_ids")),
+                        str(rec.get("updated_at") or ""),
+                    )
+                    for rec in (review_summary_map[k] for k in sorted(review_summary_map))
+                ),
             )
 
         conn.executescript(EXPORT_INDEXES_SQL)
@@ -434,6 +511,7 @@ def hydrate_window(
         "play_snapshots": play_snaps,
         "play_entries": play_rows,
         "app_meta": len(app_meta_map),
+        "review_summaries": len(review_summary_map),
         "size_mb": out_db.stat().st_size / 1024 / 1024,
         "elapsed": elapsed,
     }

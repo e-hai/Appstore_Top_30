@@ -121,6 +121,24 @@ CREATE TABLE IF NOT EXISTS app_metadata (
     snapshot_date TEXT,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS review_summaries (
+    store TEXT NOT NULL,
+    app_id TEXT NOT NULL,
+    country TEXT NOT NULL,
+    fetched_date TEXT NOT NULL,
+    sample_count INTEGER NOT NULL,
+    avg_rating REAL,
+    star_counts TEXT,
+    negative_count INTEGER NOT NULL,
+    negative_ratio REAL,
+    one_star_ratio REAL,
+    positive_ratio REAL,
+    latest_review_at TEXT,
+    seen_review_ids TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (store, app_id, country)
+);
 """
 
 APP_METADATA_COLUMNS = (
@@ -609,6 +627,86 @@ def _migrate_app_metadata(conn: sqlite3.Connection) -> None:
         if col not in existing_cols:
             col_type = APP_METADATA_COLUMN_TYPES.get(col, "TEXT")
             conn.execute(f"ALTER TABLE app_metadata ADD COLUMN {col} {col_type}")
+
+
+def upsert_review_summary(conn: sqlite3.Connection, summary: dict) -> None:
+    """Insert or update a per-(store, app_id, country) review summary record."""
+    conn.execute(
+        """
+        INSERT INTO review_summaries (
+            store, app_id, country, fetched_date, sample_count, avg_rating,
+            star_counts, negative_count, negative_ratio, one_star_ratio,
+            positive_ratio, latest_review_at, seen_review_ids, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(store, app_id, country) DO UPDATE SET
+            fetched_date = excluded.fetched_date,
+            sample_count = excluded.sample_count,
+            avg_rating = excluded.avg_rating,
+            star_counts = excluded.star_counts,
+            negative_count = excluded.negative_count,
+            negative_ratio = excluded.negative_ratio,
+            one_star_ratio = excluded.one_star_ratio,
+            positive_ratio = excluded.positive_ratio,
+            latest_review_at = excluded.latest_review_at,
+            seen_review_ids = excluded.seen_review_ids,
+            updated_at = excluded.updated_at
+        """,
+        (
+            str(summary["store"]),
+            str(summary["app_id"]),
+            str(summary["country"]).lower(),
+            str(summary["fetched_date"]),
+            int(summary["sample_count"]),
+            summary.get("avg_rating"),
+            _encode_meta_int_list(summary.get("star_counts")),
+            int(summary.get("negative_count", 0)),
+            summary.get("negative_ratio"),
+            summary.get("one_star_ratio"),
+            summary.get("positive_ratio"),
+            str(summary.get("latest_review_at") or ""),
+            _encode_meta_list(summary.get("seen_review_ids")),
+            str(summary.get("updated_at") or ""),
+        ),
+    )
+
+
+def get_review_summaries(conn: sqlite3.Connection, store: str) -> dict[tuple[str, str], dict]:
+    """Return {(app_id, country): summary_dict} for a store."""
+    try:
+        rows = conn.execute(
+            """
+            SELECT store, app_id, country, fetched_date, sample_count, avg_rating,
+                   star_counts, negative_count, negative_ratio, one_star_ratio,
+                   positive_ratio, latest_review_at, seen_review_ids, updated_at
+            FROM review_summaries
+            WHERE store = ?
+            """,
+            (store,),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+
+    out: dict[tuple[str, str], dict] = {}
+    for row in rows:
+        item = {
+            "store": str(row[0]),
+            "app_id": str(row[1]),
+            "country": str(row[2]).lower(),
+            "fetched_date": str(row[3] or ""),
+            "sample_count": int(row[4] or 0),
+            "avg_rating": float(row[5]) if row[5] is not None else None,
+            "star_counts": decode_meta_int_list(row[6]),
+            "negative_count": int(row[7] or 0),
+            "negative_ratio": float(row[8]) if row[8] is not None else None,
+            "one_star_ratio": float(row[9]) if row[9] is not None else None,
+            "positive_ratio": float(row[10]) if row[10] is not None else None,
+            "latest_review_at": str(row[11] or ""),
+            "seen_review_ids": decode_meta_list(row[12]),
+            "updated_at": str(row[13] or ""),
+        }
+        out[(item["app_id"], item["country"])] = item
+    return out
 
 
 def connect(db_path: Path) -> sqlite3.Connection:

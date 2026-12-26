@@ -592,6 +592,19 @@ def generate_openapi_spec(base_url: str = "https://e-hai.github.io/Appstore_Top_
                         }
                     }
                 }
+            },
+            "/api/review_summary/{store}.json": {
+                "get": {
+                    "summary": "获取最新评论星级分布与差评占比摘要（不含评论正文与作者信息）",
+                    "parameters": [
+                        {"name": "store", "in": "path", "required": True, "schema": {"type": "string", "enum": ["app_store", "play"]}}
+                    ],
+                    "responses": {
+                        "200": {
+                            "description": "返回按 app_id -> country 索引的 sample_count、avg_rating、star_counts（1★–5★）、negative_ratio（1–2★占比）、one_star_ratio、positive_ratio（4–5★占比）与 latest_review_at；完整增量评论正文仅保存在私有 Google Drive 按日分区 reviews_{store}.jsonl.zst 中"
+                        }
+                    }
+                }
             }
         }
     }
@@ -720,6 +733,55 @@ def generate_app_meta_json(
         "store": store,
         "date": max_date or fallback_date,
         "count": len(apps),
+        "apps": apps,
+    }
+
+
+def generate_review_summary_json(
+    conn: sqlite3.Connection,
+    store: str,
+    fallback_date: str = "",
+) -> dict:
+    """Build text-free public review sentiment & negative-ratio summary index."""
+    try:
+        rows = conn.execute(
+            """
+            SELECT app_id, country, fetched_date, sample_count, avg_rating,
+                   star_counts, negative_ratio, one_star_ratio,
+                   positive_ratio, latest_review_at
+            FROM review_summaries
+            WHERE store = ? AND sample_count > 0
+            ORDER BY app_id, country
+            """,
+            (store,),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {"store": store, "date": fallback_date, "count": 0, "apps": {}}
+
+    apps: dict[str, dict[str, dict]] = {}
+    max_date = ""
+    total = 0
+    for row in rows:
+        app_id = str(row[0])
+        country = str(row[1]).lower()
+        fetched_date = str(row[2] or "")
+        if fetched_date > max_date:
+            max_date = fetched_date
+        apps.setdefault(app_id, {})[country] = {
+            "fetched_date": fetched_date,
+            "sample_count": int(row[3] or 0),
+            "avg_rating": float(row[4]) if row[4] is not None else None,
+            "star_counts": db.decode_meta_int_list(row[5]),
+            "negative_ratio": float(row[6]) if row[6] is not None else None,
+            "one_star_ratio": float(row[7]) if row[7] is not None else None,
+            "positive_ratio": float(row[8]) if row[8] is not None else None,
+            "latest_review_at": str(row[9] or ""),
+        }
+        total += 1
+    return {
+        "store": store,
+        "date": max_date or fallback_date,
+        "count": total,
         "apps": apps,
     }
 
@@ -1107,6 +1169,21 @@ def export_static_site(db_path: Path, out_dir: Path, dates_limit: int = 0, keep_
                 app_meta_dir.mkdir(exist_ok=True)
                 (app_meta_dir / f"{store}.json").write_text(
                     json.dumps(meta_payload, ensure_ascii=False, separators=(",", ":")),
+                    encoding="utf-8",
+                )
+
+        # Export text-free public review sentiment & negative-ratio summary
+        review_summary_dir = api_dir / "review_summary"
+        for store in ("app_store", "play"):
+            rev_payload = generate_review_summary_json(
+                conn,
+                store,
+                fallback_date=max(recent_dates) if recent_dates else "",
+            )
+            if rev_payload["count"] > 0:
+                review_summary_dir.mkdir(exist_ok=True)
+                (review_summary_dir / f"{store}.json").write_text(
+                    json.dumps(rev_payload, ensure_ascii=False, separators=(",", ":")),
                     encoding="utf-8",
                 )
 
